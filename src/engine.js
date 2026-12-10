@@ -46,10 +46,15 @@ export async function activeRoundId(db, userId) {
 }
 
 export async function levelsWithProgress(db, userId) {
-  const levels = await all(db.prepare("SELECT id, code, name, kind, order_no, total, max_seq FROM levels ORDER BY order_no"));
+  const levels = await all(db.prepare("SELECT id, code, name, kind, order_no, total_en2ja, max_en2ja, total_ja2en, max_ja2en FROM levels ORDER BY order_no"));
   const prog = new Map();
   for (const p of await all(db.prepare("SELECT level_id, direction, next_seq FROM progress WHERE user_id=?").bind(userId))) prog.set(`${p.level_id}:${p.direction}`, p.next_seq);
-  return levels.map(({ id, ...l }) => ({ ...l, next: Object.fromEntries(Object.keys(DIRECTIONS).map((d) => [d, prog.get(`${id}:${d}`) ?? 1])) }));
+  return levels.map(({ id, total_en2ja, max_en2ja, total_ja2en, max_ja2en, ...l }) => ({
+    ...l,
+    total: { en2ja: total_en2ja, ja2en: total_ja2en },
+    max_seq: { en2ja: max_en2ja, ja2en: max_ja2en },
+    next: Object.fromEntries(Object.keys(DIRECTIONS).map((d) => [d, prog.get(`${id}:${d}`) ?? 1])),
+  }));
 }
 
 // ---------------------------------------------------------------- 開始・中止
@@ -62,8 +67,8 @@ export async function startRound(db, userId, levelCode, direction, startSeq) {
   if (seq < 1) throw new ApiError(400, "問題番号は1以上にしてください");
   const lv = await db.prepare("SELECT * FROM levels WHERE code=?").bind(levelCode).first();
   if (!lv) throw new ApiError(404, "級・段が見つかりません");
-  const qs = await all(db.prepare("SELECT id FROM questions WHERE level_id=? AND seq>=? ORDER BY seq LIMIT ?").bind(lv.id, seq, PER_ROUND));
-  if (!qs.length) throw new ApiError(404, `${lv.name}の${seq}番以降の問題はまだありません`);
+  const qs = await all(db.prepare("SELECT id FROM questions WHERE level_id=? AND direction=? AND seq>=? ORDER BY seq LIMIT ?").bind(lv.id, direction, seq, PER_ROUND));
+  if (!qs.length) throw new ApiError(404, `${lv.name}の${direction === "en2ja" ? "英日" : "日英"}には、${seq}番以降の問題はまだありません`);
   // 同時に2つ作られないよう、「進行中のセットが無いときだけ」作る
   const res = await db
     .prepare(`INSERT INTO rounds(user_id,level_id,direction,start_seq,stage) SELECT ?,?,?,?,'answer'
@@ -89,9 +94,10 @@ export async function abandonRound(db, roundId, userId) {
 // ---------------------------------------------------------------- 画面用データ
 async function nextInfo(db, r, rqs) {
   const last = Math.max(...rqs.map((q) => q.seq));
-  const lv = await db.prepare("SELECT max_seq FROM levels WHERE id=?").bind(r.level_id).first();
-  if (last < lv.max_seq) return { level_code: r.level_code, level_name: r.level_name, start_seq: last + 1 };
-  const nxt = await db.prepare("SELECT code, name FROM levels WHERE order_no>? AND total>0 ORDER BY order_no LIMIT 1").bind(r.order_no).first();
+  const mx = r.direction === "en2ja" ? "max_en2ja" : "max_ja2en", tot = r.direction === "en2ja" ? "total_en2ja" : "total_ja2en"; // 列名は固定の2択（入力値ではない）
+  const lv = await db.prepare(`SELECT ${mx} AS m FROM levels WHERE id=?`).bind(r.level_id).first();
+  if (last < lv.m) return { level_code: r.level_code, level_name: r.level_name, start_seq: last + 1 };
+  const nxt = await db.prepare(`SELECT code, name FROM levels WHERE order_no>? AND ${tot}>0 ORDER BY order_no LIMIT 1`).bind(r.order_no).first();
   return nxt ? { level_code: nxt.code, level_name: nxt.name, start_seq: 1, level_up: true } : null;
 }
 

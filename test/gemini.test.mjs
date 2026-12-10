@@ -37,9 +37,9 @@ describe("Gemini クライアント", () => {
     assert.equal(f.requests.length, 3);
     assert.deepEqual(logs.map((l) => l[2]), [false, false, true]);
   }));
-  test("500が続けば2回の再試行で打ち切り、代替採点", () => withFake({}, async (f) => {
+  test("500が続けば2回の再試行で打ち切り、代替採点（別モデルへの切り替えは止めた状態）", () => withFake({}, async (f) => {
     f.script = Array(5).fill(["status", 500, { "Retry-After": "0" }]);
-    const [c] = mk(f.url);
+    const [c] = mk(f.url, { fallbackModels: "off" });
     const [res, deg] = await judgeSentences(c, ITEM);
     assert.deepEqual([res[0].verdict, res[0].by, deg], ["wrong", "fallback", true]);
     assert.equal(f.requests.length, 3);
@@ -67,7 +67,7 @@ describe("Gemini クライアント", () => {
   }));
   test("タイムアウト・接続拒否・キー未設定", () => withFake({}, async (f) => {
     f.script = [["sleep", 800], ["sleep", 800]];
-    const [c] = mk(f.url, { timeoutMs: 200, maxRetries: 1 });
+    const [c] = mk(f.url, { timeoutMs: 200, maxRetries: 1, fallbackModels: "off" });
     const t0 = Date.now();
     assert.equal((await judgeSentences(c, ITEM))[1], true);
     assert.ok(Date.now() - t0 < 5000);
@@ -97,7 +97,7 @@ describe("アプリ全体をGemini互換サーバーにつないで通し確認"
       const admin = new Client(env); await admin.login("admin", "adminpass1");
       const { SAMPLE_CSV } = await import("./helpers.mjs");
       const lines = SAMPLE_CSV.replace(/^\ufeff/, "").split("\n").filter(Boolean);
-      await admin.post("/api/admin/questions/import", { csv: [lines[0], ...lines.slice(1, 121)].join("\n") });
+      await admin.post("/api/admin/questions/import", { csv: [lines[0], ...lines.slice(1, 241)].join("\n") });
       await admin.post("/api/admin/users", { users: [{ login_id: "stuzzz", label: "ラベル太郎", password: "pass1234" }] });
       const st = new Client(env); await st.login("stuzzz", "pass1234");
       const v = await startRound(st, "k20", "ja2en", 1);
@@ -171,4 +171,49 @@ describe("AI接続チェック（管理者画面のボタン）", () => {
     const { s1 } = await seeded();
     assert.equal((await s1.post("/api/admin/ai_check", {})).status, 403);
   });
+});
+
+
+describe("混雑（503）のときの、別モデルへの自動切り替え", () => {
+  const C = (url, o = {}) => { const logs = []; const c = new GeminiClient({ apiKey: KEY, model: "gemini-main", baseUrl: url, timeoutMs: 3000, maxRetries: 1, logger: (...a) => logs.push(a), ...o }); return [c, logs]; };
+  test("主モデルが503を返し続けると、同じキーで使える別のflashモデルで採点する", () => withFake({}, async (f) => {
+    f.script = [["status", 503, { "Retry-After": "0" }], ["status", 503, { "Retry-After": "0" }], ["text", OK]];
+    const [c] = C(f.url);
+    const [res, deg] = await judgeSentences(c, ITEM);
+    assert.deepEqual([res[0].verdict, res[0].by, deg], ["close", "ai", false]);
+    const posts = f.requests.filter((r) => r.method === "POST");
+    assert.equal(posts.length, 3);
+    assert.ok(posts[0].path.includes("gemini-main") && posts[1].path.includes("gemini-main"));
+    assert.ok(posts[2].path.includes("gemini-9.5-flash"), posts[2].path);
+    assert.equal(c.lastModel, "gemini-9.5-flash");
+  }));
+  test("GEMINI_FALLBACK_MODELS で切り替え先を固定できる／off で無効にできる", async () => {
+    await withFake({}, async (f) => {
+      f.script = [["status", 503], ["status", 503], ["text", OK]];
+      const [c] = C(f.url, { fallbackModels: ["my-lite"] });
+      await judgeSentences(c, ITEM);
+      assert.ok(f.requests.filter((r) => r.method === "POST")[2].path.includes("my-lite"));
+      assert.ok(!f.requests.some((r) => r.method === "GET"));
+    });
+    await withFake({}, async (f) => {
+      f.script = [["status", 503], ["status", 503]];
+      const [c] = C(f.url, { fallbackModels: "off" });
+      assert.equal((await judgeSentences(c, ITEM))[1], true);
+      assert.equal(f.requests.filter((r) => r.method === "POST").length, 2);
+    });
+  });
+  test("キーや設定の誤り(400/401/403/404)では、別モデルを試さない", async () => {
+    for (const code of [400, 401, 403, 404]) await withFake({}, async (f) => {
+      f.script = Array(5).fill(["status", code]);
+      const [c] = C(f.url);
+      assert.equal((await judgeSentences(c, ITEM))[1], true);
+      assert.equal(f.requests.length, 1, String(code));
+    });
+  });
+  test("別モデルも失敗したら代替採点になる（学習は止まらない）", () => withFake({}, async (f) => {
+    f.script = Array(8).fill(["status", 503, { "Retry-After": "0" }]);
+    const [c] = C(f.url);
+    const [res, deg] = await judgeSentences(c, ITEM);
+    assert.deepEqual([res[0].by, deg], ["fallback", true]);
+  }));
 });

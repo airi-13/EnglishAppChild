@@ -270,27 +270,27 @@ describe("管理者機能", () => {
   });
   test("取り込み: 不備は1問も入れず行番号つき／上書き／確認だけ(dry_run)／件数反映", async () => {
     const { env, admin } = await seeded();
-    const H = "級・段,番号,英文,和文,英単語,日本語の単語";
-    let r = await admin.post("/api/admin/questions/import", { csv: `${H}\n20級,1,I have a pen.,私はペンを持っています。,cat,猫\n` });
+    const H = "級・段,方向,番号,英文,和文,英単語,日本語の単語";
+    let r = await admin.post("/api/admin/questions/import", { csv: `${H}\n20級,英日,1,I have a pen.,私はペンを持っています。,cat,猫\n` });
     assert.equal(r.status, 400);
     assert.match(r.data.errors[0].message, /見つかりません/);
     assert.equal(r.data.errors[0].row, 2);
-    const before = (await env.DB.prepare("SELECT en_text FROM questions WHERE level_id=1 AND seq=1").first()).en_text;
+    const before = (await env.DB.prepare("SELECT en_text FROM questions WHERE level_id=1 AND direction='en2ja' AND seq=1").first()).en_text;
     assert.notEqual(before, "I have a pen.");
-    r = await admin.post("/api/admin/questions/import", { csv: `${H}\n20級,1,I have a pen.,私はペンを持っています。,pen,ペン\n`, dry_run: true });
-    assert.equal(r.status, 200); assert.deepEqual(r.data.keys, ["k20:1"]);
-    assert.equal((await env.DB.prepare("SELECT en_text FROM questions WHERE level_id=1 AND seq=1").first()).en_text, before);
-    r = await admin.post("/api/admin/questions/import", { csv: `${H}\n20級,1,I have a pen.,私はペンを持っています。,pen,ペン\n初段,41,She plays tennis.,彼女はテニスをします。,plays,します\n` });
+    r = await admin.post("/api/admin/questions/import", { csv: `${H}\n20級,英日,1,I have a pen.,私はペンを持っています。,pen,ペン\n`, dry_run: true });
+    assert.equal(r.status, 200); assert.deepEqual(r.data.keys, ["k20:en2ja:1"]);
+    assert.equal((await env.DB.prepare("SELECT en_text FROM questions WHERE level_id=1 AND direction='en2ja' AND seq=1").first()).en_text, before);
+    r = await admin.post("/api/admin/questions/import", { csv: `${H}\n20級,英日,1,I have a pen.,私はペンを持っています。,pen,ペン\n初段,英日,41,She plays tennis.,彼女はテニスをします。,plays,します\n` });
     assert.equal(r.status, 200, JSON.stringify(r.data));
-    assert.equal((await env.DB.prepare("SELECT en_text FROM questions WHERE level_id=1 AND seq=1").first()).en_text, "I have a pen.");
+    assert.equal((await env.DB.prepare("SELECT en_text FROM questions WHERE level_id=1 AND direction='en2ja' AND seq=1").first()).en_text, "I have a pen.");
     const lv = (await admin.get("/api/admin/questions/counts")).data.levels.find((l) => l.code === "d1");
-    assert.equal(lv.n, 41);
-    assert.equal((await env.DB.prepare("SELECT max_seq FROM levels WHERE code='d1'").first()).max_seq, 41);
-    for (const csv of ["", `${H}\n`, `${H}\n99級,1,a,あ,a,あ\n`, `${H}\n20級,x,I have a pen.,私はペン,pen,ペン\n`, "a,b\n1,2\n",
-      `${H}\n20級,2,I have a pen.,私はペン,pen,ペン\n20級,2,I have a cat.,私は猫,cat,猫\n`]) {
+    assert.deepEqual([lv.en2ja, lv.ja2en], [41, 40]);
+    assert.equal((await env.DB.prepare("SELECT max_en2ja FROM levels WHERE code='d1'").first()).max_en2ja, 41);
+    for (const csv of ["", `${H}\n`, `${H}\n99級,英日,1,a,あ,a,あ\n`, `${H}\n20級,英日,x,I have a pen.,私はペン,pen,ペン\n`, "a,b\n1,2\n",
+      `${H}\n20級,英日,2,I have a pen.,私はペン,pen,ペン\n20級,英日,2,I have a cat.,私は猫,cat,猫\n`]) {
       assert.equal((await admin.post("/api/admin/questions/import", { csv })).status, 400, csv);
     }
-    const big = [H, ...Array.from({ length: 251 }, (_, i) => `20級,${i + 1},I have a pen.,私はペン,pen,ペン`)].join("\n");
+    const big = [H, ...Array.from({ length: 251 }, (_, i) => `20級,英日,${i + 1},I have a pen.,私はペン,pen,ペン`)].join("\n");
     assert.equal((await admin.post("/api/admin/questions/import", { csv: big })).status, 400);
   });
   test("集計が記録と一致する（期間指定つき）", async () => {
@@ -369,12 +369,247 @@ describe("管理者機能", () => {
   test("サンプル問題（1,600問）が検証を通る", async () => {
     const env = makeEnv();
     const lines = SAMPLE_CSV.split("\n").filter(Boolean);
-    assert.equal(lines.length, 1601);
+    assert.equal(lines.length, 3201);
     const { importCsv: imp } = await import("../src/importer.js");
     const { ensureSchema } = await import("../src/schema.js");
     await ensureSchema(env.DB);
     const r = await imp(env.DB, [lines[0], ...lines.slice(1, 201)].join("\n"), { dryRun: true });
     assert.equal(r.ok, true, JSON.stringify(r.errors));
     assert.equal(r.count, 200);
+  });
+});
+
+describe("英日と日英で、別の問題を持てる", () => {
+  const H = "級・段,方向,番号,英文,和文,英単語,日本語の単語";
+  test("同じ級・番号でも、向きごとに別の問題が出る。件数と続きの番号も向きごとに管理される", async () => {
+    const env = makeEnv();
+    const anon = new Client(env);
+    await anon.post("/api/setup", { setup_token: "setup-token-for-tests", password: "adminpass1" });
+    const admin = new Client(env); await admin.login("admin", "adminpass1");
+    const csv = [H, "20級,英日,1,I have a pen.,私はペンを持っています。,pen,ペン", "20級,英日,2,This is a cat.,これはねこです。,cat,ねこ",
+      "20級,日英,1,She plays tennis every day.,彼女は毎日テニスをします。,plays,します"].join("\n");
+    assert.equal((await admin.post("/api/admin/questions/import", { csv })).status, 200);
+    await admin.post("/api/admin/users", { users: [{ login_id: "kid", password: "pass1234" }] });
+    const kid = new Client(env); await kid.login("kid", "pass1234");
+    const lv = Object.fromEntries((await kid.get("/api/levels")).data.levels.map((l) => [l.code, l]));
+    assert.deepEqual(lv.k20.total, { en2ja: 2, ja2en: 1 });
+    assert.deepEqual(lv.k20.max_seq, { en2ja: 2, ja2en: 1 });
+    const counts = (await admin.get("/api/admin/questions/counts")).data.levels.find((l) => l.code === "k20");
+    assert.deepEqual([counts.en2ja, counts.ja2en], [2, 1]);
+    const a = await startRound(kid, "k20", "en2ja", 1);
+    assert.deepEqual(a.items.map((i) => i.text), ["I have a pen.", "This is a cat."]);
+    assert.equal((await submit(kid, a, await exactAnswers(env, a))).data.view.next, null);
+    const b = await startRound(kid, "k20", "ja2en", 1);
+    assert.deepEqual(b.items.map((i) => i.text), ["彼女は毎日テニスをします。"]);
+    const lv2 = Object.fromEntries((await kid.get("/api/levels")).data.levels.map((l) => [l.code, l]));
+    assert.deepEqual(lv2.k20.next, { en2ja: 3, ja2en: 1 });
+    await kid.post(`/api/rounds/${b.id}/abandon`);
+    const r = await kid.post("/api/rounds", { level_code: "k19", direction: "ja2en", start_seq: 1 });
+    assert.equal(r.status, 404);
+    assert.match(r.data.error, /日英には、1番以降の問題はまだありません/);
+    assert.equal((await kid.post("/api/rounds", { level_code: "k20", direction: "ja2en", start_seq: 2 })).status, 404);
+  });
+  test("方向の列が無い／読めないCSVは取り込まない。英語表記・矢印表記は読める", async () => {
+    const { admin } = await seeded();
+    const noDir = "級・段,番号,英文,和文,英単語,日本語の単語\n20級,1,I have a pen.,私はペンを持っています。,pen,ペン";
+    assert.equal((await admin.post("/api/admin/questions/import", { csv: noDir })).status, 400);
+    const r = await admin.post("/api/admin/questions/import", { csv: `${H}\n20級,両方,1,I have a pen.,私はペンを持っています。,pen,ペン` });
+    assert.equal(r.status, 400);
+    assert.match(r.data.errors[0].message, /方向が読み取れません/);
+    const ok = `${H}\n20級,en2ja,1,I have a pen.,私はペンを持っています。,pen,ペン\n20級,日→英,1,She plays tennis.,彼女はテニスをします。,plays,します`;
+    assert.equal((await admin.post("/api/admin/questions/import", { csv: ok })).status, 200);
+  });
+  test("旧い形式のデータベース（問題が空）は、起動時に新しい形式へ自動で変わる／問題入りは消さない", async () => {
+    const { D1Shim } = await import("./d1shim.mjs");
+    const { ensureSchema, resetSchemaCache } = await import("../src/schema.js");
+    const db = new D1Shim();
+    await db.exec(`CREATE TABLE levels(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, order_no INTEGER NOT NULL UNIQUE, total INTEGER NOT NULL DEFAULT 0, max_seq INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE questions(id INTEGER PRIMARY KEY, level_id INTEGER NOT NULL, seq INTEGER NOT NULL, en_text TEXT NOT NULL, ja_text TEXT NOT NULL, target_en TEXT NOT NULL, target_ja TEXT NOT NULL, grammar_note TEXT NOT NULL DEFAULT '', UNIQUE(level_id, seq));
+      CREATE TABLE ai_logs(id INTEGER PRIMARY KEY, purpose TEXT, model TEXT, ok INTEGER, latency_ms INTEGER, error TEXT, created_at TEXT);`);
+    resetSchemaCache();
+    await ensureSchema(db);
+    const cols = (await db.prepare("SELECT name FROM pragma_table_info('questions')").all()).results.map((r) => r.name);
+    assert.ok(cols.includes("direction"));
+    const lcols = (await db.prepare("SELECT name FROM pragma_table_info('levels')").all()).results.map((r) => r.name);
+    for (const c of ["total_en2ja", "max_en2ja", "total_ja2en", "max_ja2en"]) assert.ok(lcols.includes(c), c);
+    const db2 = new D1Shim();
+    await db2.exec(`CREATE TABLE questions(id INTEGER PRIMARY KEY, level_id INTEGER, seq INTEGER, en_text TEXT, ja_text TEXT, target_en TEXT, target_ja TEXT, grammar_note TEXT);
+      INSERT INTO questions(level_id,seq,en_text,ja_text,target_en,target_ja,grammar_note) VALUES (1,1,'a','あ','a','あ','');
+      CREATE TABLE ai_logs(id INTEGER PRIMARY KEY);`);
+    resetSchemaCache();
+    await assert.rejects(() => ensureSchema(db2), /旧い形式/);
+    resetSchemaCache();
+  });
+});
+
+
+describe("英語の照合（区切り記号のゆれを許す）", () => {
+  test("sell - sold - sold も、sell, sold, sold も、sell sold sold も、同じ答えとして扱う", async () => {
+    const { same } = await import("../src/textnorm.js");
+    for (const a of ["sell - sold - sold", "sell, sold, sold", "sell sold sold", "Sell-Sold-Sold", " sell ,sold , sold "]) assert.ok(same("en", a, "sell - sold - sold"), a);
+    assert.ok(same("en", "forget forgot forgotten", "forget - forgot - forgot, forgotten") === false);
+    assert.ok(same("en", "No thank you", "No, thank you."));
+    assert.ok(!same("en", "sell sold", "sell - sold - sold"));
+    assert.ok(!same("en", "", ""));
+  });
+});
+
+describe("管理者: 問題の確認・修正・削除・書き出し", () => {
+  test("一覧が出る。生徒は使えない", async () => {
+    const { admin, s1 } = await seeded();
+    const r = await admin.get("/api/admin/questions?level=k20&direction=en2ja");
+    assert.equal(r.status, 200);
+    assert.equal(r.data.questions.length, 40);
+    assert.deepEqual(r.data.questions.map((q) => q.seq).slice(0, 3), [1, 2, 3]);
+    assert.equal((await admin.get("/api/admin/questions?level=zz&direction=en2ja")).status, 404);
+    assert.equal((await admin.get("/api/admin/questions?level=k20&direction=both")).status, 400);
+    for (const [m, p] of [["get", "/api/admin/questions?level=k20&direction=en2ja"], ["post", "/api/admin/questions/update"], ["post", "/api/admin/questions/delete"], ["get", "/api/admin/export/questions"]])
+      assert.equal((await s1[m](p, m === "post" ? {} : undefined)).status, 403, p);
+  });
+
+  test("修正すると、出題に反映される。不備のある修正は、理由つきで断る", async () => {
+    const { env, admin, s1 } = await seeded();
+    const q = (await admin.get("/api/admin/questions?level=k20&direction=en2ja")).data.questions[0];
+    const ok = await admin.post("/api/admin/questions/update", { id: q.id, en_text: "I have a red pen.", ja_text: "私は赤いペンを持っています。", target_en: "red", target_ja: "赤い", grammar_note: "" });
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    const v = await startRound(s1, "k20", "en2ja", 1);
+    assert.equal(v.items[0].text, "I have a red pen.");
+    const bad = [
+      [{ target_en: "blue" }, /英単語が英文の中に/],
+      [{ target_ja: "青い" }, /日本語の単語が和文の中に|見つかりません/],
+      [{ en_text: "" }, /空にできません/],
+      [{ ja_text: "あ".repeat(301) }, /300文字を超える/],
+    ];
+    for (const [patch, re] of bad) {
+      const r = await admin.post("/api/admin/questions/update", { id: q.id, en_text: "I have a red pen.", ja_text: "私は赤いペンを持っています。", target_en: "red", target_ja: "赤い", grammar_note: "", ...patch });
+      assert.equal(r.status, 400, JSON.stringify(patch));
+      assert.match(r.data.error, re);
+    }
+    assert.equal((await admin.post("/api/admin/questions/update", { id: 99999999, en_text: "a", ja_text: "あ", target_en: "a", target_ja: "あ" })).status, 404);
+    const again = (await admin.get("/api/admin/questions?level=k20&direction=en2ja")).data.questions[0];
+    assert.equal(again.en_text, "I have a red pen."); // 断った修正で、内容は変わらない
+  });
+
+  test("削除すると、件数が減る。回答の記録がある問題は、削除できない", async () => {
+    const { env, admin, s1 } = await seeded();
+    const qs = (await admin.get("/api/admin/questions?level=k19&direction=ja2en")).data.questions;
+    const last = qs[qs.length - 1];
+    assert.equal((await admin.post("/api/admin/questions/delete", { id: last.id })).status, 200);
+    const cnt = (await admin.get("/api/admin/questions/counts")).data.levels.find((l) => l.code === "k19");
+    assert.deepEqual([cnt.en2ja, cnt.ja2en], [40, 39]);
+    const lv = (await s1.get("/api/levels")).data.levels.find((l) => l.code === "k19");
+    assert.deepEqual([lv.total.ja2en, lv.max_seq.ja2en], [39, 39]);
+    // 出題されて、回答の記録がある問題は、削除できない
+    const v = await startRound(s1, "k20", "en2ja", 1);
+    const used = (await admin.get("/api/admin/questions?level=k20&direction=en2ja")).data.questions[0];
+    const r = await admin.post("/api/admin/questions/delete", { id: used.id });
+    assert.equal(r.status, 409);
+    assert.match(r.data.error, /回答の記録があるため/);
+    assert.equal((await admin.post("/api/admin/questions/delete", { id: 99999999 })).status, 404);
+  });
+
+  test("書き出したCSVを、そのまま取り込める（全問題・ページ分割）", async () => {
+    const { admin } = await seeded();
+    let after = 0, header = null; const rows = [];
+    for (;;) {
+      const r = (await admin.get(`/api/admin/export/questions?after_id=${after}&limit=500`)).data;
+      header = r.header; if (!r.count) break;
+      rows.push(...r.rows); after = r.last_id;
+    }
+    assert.equal(rows.length, 3200);
+    assert.deepEqual(header.slice(0, 3), ["級・段", "方向", "番号"]);
+    assert.deepEqual(rows[0].slice(0, 3), ["20級", "英日", 1]);
+    const q = (x) => { x = String(x); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+    const csv = [header.map(q).join(","), ...rows.slice(0, 200).map((r) => r.map(q).join(","))].join("\n");
+    const dry = await admin.post("/api/admin/questions/import", { csv, dry_run: true });
+    assert.equal(dry.status, 200, JSON.stringify(dry.data));
+    assert.equal(dry.data.count, 200);
+  });
+});
+
+describe("管理者: 問題を1問ずつ追加する", () => {
+  const P = { level: "k20", direction: "en2ja", en_text: "I have a red pen.", ja_text: "私は赤いペンを持っています。", target_en: "red", target_ja: "赤い" };
+  test("番号を省略すると、最後の次の番号に入る。件数・続きの番号・出題に反映される", async () => {
+    const { admin, s1 } = await seeded();
+    const list = (await admin.get("/api/admin/questions?level=k20&direction=en2ja")).data;
+    assert.equal(list.next_seq, 41);
+    const r = await admin.post("/api/admin/questions/create", P);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.seq, 41);
+    const cnt = (await admin.get("/api/admin/questions/counts")).data.levels.find((l) => l.code === "k20");
+    assert.deepEqual([cnt.en2ja, cnt.ja2en], [41, 40]);
+    const lv = (await s1.get("/api/levels")).data.levels.find((l) => l.code === "k20");
+    assert.deepEqual([lv.total.en2ja, lv.max_seq.en2ja], [41, 41]);
+    const v = await startRound(s1, "k20", "en2ja", 41);
+    assert.deepEqual(v.items.map((i) => i.text), ["I have a red pen."]);
+  });
+  test("番号を指定できる。すでにある番号・不備のある内容・存在しない級は、理由つきで断る", async () => {
+    const { admin } = await seeded();
+    assert.equal((await admin.post("/api/admin/questions/create", { ...P, seq: 100 })).data.seq, 100);
+    const dup = await admin.post("/api/admin/questions/create", { ...P, seq: 5 });
+    assert.equal(dup.status, 409);
+    assert.match(dup.data.error, /5番は、すでにあります/);
+    const cases = [
+      [{ target_en: "blue" }, 400, /見つかりません/], [{ en_text: "" }, 400, /空にできません/], [{ seq: 0 }, 400, /1〜999/], [{ seq: 1000 }, 400, /1〜999/],
+      [{ seq: 2.5 }, 400, /整数/], [{ direction: "both" }, 400, /方向/], [{ level: "zz" }, 404, /見つかりません/], [{ ja_text: "あ".repeat(301) }, 400, /300文字/],
+    ];
+    for (const [patch, status, re] of cases) {
+      const r = await admin.post("/api/admin/questions/create", { ...P, seq: 101, ...patch });
+      assert.equal(r.status, status, JSON.stringify(patch));
+      assert.match(r.data.error, re);
+    }
+    const cnt = (await admin.get("/api/admin/questions/counts")).data.levels.find((l) => l.code === "k20");
+    assert.equal(cnt.en2ja, 41); // 断った追加で、件数は増えていない（40 + 100番の1問）
+  });
+  test("問題が1問もない級にも、日英にも追加できる。生徒は使えない", async () => {
+    const env = makeEnv();
+    await new Client(env).post("/api/setup", { setup_token: "setup-token-for-tests", password: "adminpass1" });
+    const admin = new Client(env); await admin.login("admin", "adminpass1");
+    const r = await admin.post("/api/admin/questions/create", { level: "d16", direction: "ja2en", en_text: "He runs.", ja_text: "彼は走ります。", target_en: "runs", target_ja: "走り" });
+    assert.equal(r.status, 200); assert.equal(r.data.seq, 1);
+    const cnt = (await admin.get("/api/admin/questions/counts")).data.levels.find((l) => l.code === "d16");
+    assert.deepEqual([cnt.en2ja, cnt.ja2en], [0, 1]);
+    const { s1 } = await seeded();
+    assert.equal((await s1.post("/api/admin/questions/create", P)).status, 403);
+  });
+});
+
+describe("管理者: 生徒アカウントの削除", () => {
+  const rowsOf = async (env, uid) => Object.fromEntries(await Promise.all(["attempts", "rounds", "progress", "sessions"].map(async (t) => [t, (await env.DB.prepare(`SELECT COUNT(*) n FROM ${t} WHERE user_id=?`).bind(uid).first()).n])));
+  test("IDを確認して削除すると、その生徒の記録がすべて消える。ほかの生徒は、そのまま", async () => {
+    const { env, admin, s1, s2 } = await seeded();
+    for (const c of [s1, s2]) { const v = await startRound(c, "k20", "en2ja", 1); await submit(c, v, await exactAnswers(env, v)); }
+    const users = (await admin.get("/api/admin/students")).data.students;
+    const u1 = users.find((u) => u.login_id === "stu1"), u2 = users.find((u) => u.login_id === "stu2");
+    const before1 = await rowsOf(env, u1.id), before2 = await rowsOf(env, u2.id);
+    assert.ok(before1.attempts > 0 && before1.rounds > 0 && before1.progress > 0 && before1.sessions > 0);
+    // 確認のIDが違うと、削除しない
+    const bad = await admin.post(`/api/admin/users/${u1.id}/delete`, { confirm: "stu2" });
+    assert.equal(bad.status, 400); assert.match(bad.data.error, /一致しません/);
+    assert.equal((await admin.post(`/api/admin/users/${u1.id}/delete`, {})).status, 400);
+    assert.deepEqual(await rowsOf(env, u1.id), before1);
+    // 削除
+    assert.equal((await admin.post(`/api/admin/users/${u1.id}/delete`, { confirm: " stu1 " })).status, 200);
+    assert.deepEqual(await rowsOf(env, u1.id), { attempts: 0, rounds: 0, progress: 0, sessions: 0 });
+    assert.deepEqual(await rowsOf(env, u2.id), before2); // ほかの生徒の記録は、変わらない
+    assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE id=?").bind(u1.id).first()).n, 0);
+    assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM round_questions rq LEFT JOIN rounds r ON r.id=rq.round_id WHERE r.id IS NULL").first()).n, 0); // 宙に浮いた記録がない
+    assert.equal((await env.DB.prepare("PRAGMA foreign_key_check").all()).results.length, 0);
+    // 削除された生徒は、使えない（ログイン中の画面も、新しいログインも）
+    assert.equal((await s1.get("/api/levels")).status, 401);
+    assert.equal((await new Client(env).login("stu1", "pass1234")).status, 401);
+    // 集計から外れる。同じIDで、作り直せる
+    assert.equal((await admin.get("/api/admin/students")).data.students.some((u) => u.login_id === "stu1"), false);
+    const again = await admin.post("/api/admin/users", { users: [{ login_id: "stu1", password: "newpass12" }] });
+    assert.equal(again.data.created.length, 1);
+    assert.equal((await new Client(env).login("stu1", "newpass12")).status, 200);
+  });
+  test("管理者は削除できない。存在しない生徒は404。生徒は使えない", async () => {
+    const { env, admin, s1 } = await seeded();
+    const adminId = (await env.DB.prepare("SELECT id FROM users WHERE role='admin'").first()).id;
+    assert.equal((await admin.post(`/api/admin/users/${adminId}/delete`, { confirm: "admin" })).status, 404);
+    assert.equal((await admin.post("/api/admin/users/99999/delete", { confirm: "x" })).status, 404);
+    assert.equal((await s1.post("/api/admin/users/1/delete", { confirm: "x" })).status, 403);
+    assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE role='admin'").first()).n, 1);
   });
 });

@@ -132,10 +132,11 @@ def write_csv(path, seed=7):
     rnd = random.Random(seed)
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["級・段", "番号", "英文", "和文", "英単語", "日本語の単語", "文法メモ"])
-        for tier in range(8):  # 5つの級・段ごとに、同じ文型の問題を40問ずつ
+        w.writerow(["級・段", "方向", "番号", "英文", "和文", "英単語", "日本語の単語", "文法メモ"])
+        for tier in range(8):  # 5つの級・段ごとに、同じ文型の問題を40問ずつ（英日・日英の両方に同じ内容を入れる）
             pool = gen_tier(tier, rnd, 200)
             for k in range(5):
                 name = level_names()[tier * 5 + k]
-                for i, r in enumerate(pool[k * 40:(k + 1) * 40], 1):
-                    w.writerow([name, i, *r])
+                for direction in ("英日", "日英"):
+                    for i, r in enumerate(pool[k * 40:(k + 1) * 40], 1):
+                        w.writerow([name, direction, i, *r])

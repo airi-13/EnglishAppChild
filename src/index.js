@@ -4,6 +4,7 @@ import { ensureSchema } from "./schema.js";
 import * as auth from "./auth.js";
 import * as engine from "./engine.js";
 import * as stats from "./stats.js";
+import * as questions from "./questions.js";
 import { checkConnection, makeClient } from "./ai.js";
 import { importCsv } from "./importer.js";
 
@@ -151,6 +152,22 @@ async function route(request, env, url, aiLogs) {
     await db.batch([db.prepare("UPDATE users SET password_hash=? WHERE id=?").bind(await auth.hashPassword(pw, auth.iterCount(env)), +m[1]), db.prepare("DELETE FROM sessions WHERE user_id=?").bind(+m[1])]);
     return ok({ password: pw });
   }
+  if ((m = path.match(/^\/api\/admin\/users\/(\d+)\/delete$/)) && method === "POST") {
+    needAdmin();
+    const u = await studentOr404(db, +m[1]);
+    if (String(body.confirm ?? "").trim() !== u.login_id) throw new ApiError(400, "確認のためのIDが、一致しません。生徒のIDを、そのまま入力してください");
+    // 関連する記録を、順番に消す（回答の記録・セット・進み具合・ログイン状態・ログイン失敗の記録）。元に戻せない。
+    await db.batch([
+      db.prepare("DELETE FROM attempts WHERE user_id=?").bind(u.id),
+      db.prepare("DELETE FROM round_questions WHERE round_id IN (SELECT id FROM rounds WHERE user_id=?)").bind(u.id),
+      db.prepare("DELETE FROM rounds WHERE user_id=?").bind(u.id),
+      db.prepare("DELETE FROM progress WHERE user_id=?").bind(u.id),
+      db.prepare("DELETE FROM sessions WHERE user_id=?").bind(u.id),
+      db.prepare("DELETE FROM login_attempts WHERE login_id=?").bind(u.login_id.toLowerCase()),
+      db.prepare("DELETE FROM users WHERE id=? AND role='student'").bind(u.id),
+    ]);
+    return ok({ ok: true });
+  }
   if ((m = path.match(/^\/api\/admin\/users\/(\d+)\/active$/)) && method === "POST") {
     needAdmin();
     await studentOr404(db, +m[1]);
@@ -159,6 +176,16 @@ async function route(request, env, url, aiLogs) {
     if (!flag) stmts.push(db.prepare("DELETE FROM sessions WHERE user_id=?").bind(+m[1]));
     await db.batch(stmts);
     return ok({ ok: true, active: !!flag });
+  }
+  if (path === "/api/admin/questions" && method === "GET") { needAdmin(); return ok(await questions.listQuestions(db, url.searchParams.get("level"), url.searchParams.get("direction"))); }
+  if (path === "/api/admin/questions/create" && method === "POST") { needAdmin(); return ok(await questions.createQuestion(db, body)); }
+  if (path === "/api/admin/questions/update" && method === "POST") { needAdmin(); return ok(await questions.updateQuestion(db, body)); }
+  if (path === "/api/admin/questions/delete" && method === "POST") { needAdmin(); return ok(await questions.deleteQuestion(db, body.id)); }
+  if (path === "/api/admin/export/questions" && method === "GET") {
+    needAdmin();
+    const after = Math.max(0, Number(url.searchParams.get("after_id")) || 0);
+    const limit = Math.min(Math.max(1, Number(url.searchParams.get("limit")) || 500), 1000);
+    return ok(await questions.exportQuestions(db, after, limit));
   }
   if (path === "/api/admin/questions/import" && method === "POST") {
     needAdmin();
@@ -169,7 +196,7 @@ async function route(request, env, url, aiLogs) {
 }
 
 async function studentOr404(db, id) {
-  const row = await db.prepare("SELECT id FROM users WHERE id=? AND role='student'").bind(id).first();
+  const row = await db.prepare("SELECT id, login_id FROM users WHERE id=? AND role='student'").bind(id).first();
   if (!row) throw new ApiError(404, "生徒が見つかりません");
   return row;
 }

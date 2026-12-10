@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """GitHubへ公開するスクリプト（秘密情報の混入チェックつき）。
-  python3 scripts/publish_github.py https://github.com/ユーザー名/eigo-dojo.git     既存の空リポジトリへ
-  python3 scripts/publish_github.py --create [--name eigo-dojo]                     gh コマンドで非公開リポジトリを作って公開
+  python3 scripts/publish_github.py https://github.com/ユーザー名/EnglishAppChild.git     既存の空リポジトリへ
+  python3 scripts/publish_github.py --create [--name EnglishAppChild]                     gh コマンドで非公開リポジトリを作って公開
+  python3 scripts/publish_github.py --update [--sync-from 新しいフォルダ]                 すでに公開済みのリポジトリを、1コマンドで更新（新しいフォルダの中身をコピー→確認→commit→push）
 オプション: --yes（確認を省く） --branch main --message "コミットメッセージ" --user-name 名前 --user-email メール
 認証: gh auth login 済み、または環境変数 GITHUB_TOKEN（Personal Access Token）。トークンは .git/config に保存しません。"""
 import base64
@@ -50,7 +51,9 @@ def main(argv):
     branch, msg = opt("--branch", "main"), opt("--message", "えいご道場: 更新")
     url = next((a for a in argv if a.startswith(("http://", "https://", "git@", "file://", "/")) or a.endswith(".git")), None)
     create = "--create" in argv
-    if not url and not create:
+    update = "--update" in argv
+    sync_from = opt("--sync-from")
+    if not url and not create and not update:
         print(__doc__)
         return 1
     try:
@@ -59,6 +62,17 @@ def main(argv):
         print("[NG] Git が見つかりません。https://git-scm.com/ からインストールしてください。")
         return 1
 
+    if sync_from:  # 新しいフォルダの中身を、このリポジトリへコピーする（.env・データベース・作業用ファイルは除く）
+        import shutil
+        src = os.path.abspath(os.path.expanduser(sync_from))
+        if not os.path.isdir(src) or os.path.samefile(src, ROOT):
+            print(f"[NG] --sync-from に指定したフォルダが見つかりません、またはこのリポジトリ自身です: {src}")
+            return 1
+        shutil.copytree(src, ROOT, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", ".env", ".dev.vars", "*.db", "*.db-*", "node_modules", ".wrangler", "__pycache__", ".DS_Store"))
+        print(f"[OK] {src} の中身をコピーしました")
+    if update and not os.path.isdir(os.path.join(ROOT, ".git")):
+        print("[NG] このフォルダはGitのリポジトリではありません。--update は、公開済みのリポジトリのフォルダで実行してください。")
+        return 1
     if not os.path.isdir(os.path.join(ROOT, ".git")):
         r = git("init", "-b", branch, check=False)
         if r.returncode != 0:
@@ -66,9 +80,9 @@ def main(argv):
             git("checkout", "-B", branch)
         print(f"[OK] Gitリポジトリを初期化しました（ブランチ: {branch}）")
     if not git("config", "user.name", check=False).stdout.strip():
-        git("config", "user.name", opt("--user-name", "eigo-dojo"))
+        git("config", "user.name", opt("--user-name", "EnglishAppChild"))
     if not git("config", "user.email", check=False).stdout.strip():
-        git("config", "user.email", opt("--user-email", "eigo-dojo@users.noreply.github.com"))
+        git("config", "user.email", opt("--user-email", "EnglishAppChild@users.noreply.github.com"))
 
     # 秘密情報チェック（追加前・追加後の両方）
     cand = git("ls-files", "--cached", "--others", "--exclude-standard").stdout.splitlines()
@@ -99,6 +113,12 @@ def main(argv):
     else:
         print("[OK] 新しい変更はありません（すでにコミット済み）")
 
+    if update:
+        origin = git("remote", "get-url", "origin", check=False).stdout.strip()
+        if not origin:
+            print("[NG] 送り先（origin）が設定されていません。先に、URLを指定して公開してください。")
+            return 1
+        url = origin
     if not yes:
         target = url or "新しい非公開リポジトリ（gh で作成）"
         if input(f"{target} に公開します。よろしいですか？ [y/N] ").strip().lower() != "y":
@@ -115,13 +135,15 @@ def main(argv):
             if subprocess.run(["gh", "--version"], capture_output=True).returncode != 0:
                 print("[NG] gh コマンドがありません。https://cli.github.com/ をインストールして `gh auth login` を実行するか、URLを指定して実行してください。")
                 return 1
-            name = opt("--name", "eigo-dojo")
+            name = opt("--name", "EnglishAppChild")
             r = subprocess.run(["gh", "repo", "create", name, "--private", "--source", ".", "--remote", "origin", "--push"], cwd=ROOT, text=True, capture_output=True)
             if r.returncode != 0:
                 raise RuntimeError(r.stderr.strip() or r.stdout.strip())
             print("[OK] 非公開リポジトリを作成して公開しました:", r.stdout.strip() or name)
         else:
-            if git("remote", check=False).stdout.split().count("origin"):
+            if update:
+                pass  # 送り先は、すでに設定されている origin
+            elif git("remote", check=False).stdout.split().count("origin"):
                 git("remote", "set-url", "origin", url)
             else:
                 git("remote", "add", "origin", url)

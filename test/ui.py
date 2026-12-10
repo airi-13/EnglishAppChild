@@ -7,6 +7,7 @@ SHOTS = os.environ.get("SHOTS", "/home/claude/shots_cf")
 PORT = 5078
 BASE = f"http://127.0.0.1:{PORT}"
 problems = []
+PROMPT = [""]   # prompt() の入力欄に入れる文字
 
 
 def check(cond, msg):
@@ -35,7 +36,7 @@ def main():
                 pg = br.new_context(viewport={"width": w, "height": h}, locale="ja-JP").new_page()
                 pg.on("pageerror", lambda e: errs.append(f"pageerror: {e}"))
                 pg.on("console", lambda m: errs.append(f"console.{m.type}: {m.text}") if m.type == "error" and "fonts.g" not in m.text and "ERR_" not in m.text and "Failed to load resource" not in m.text else None)
-                pg.on("dialog", lambda d: d.accept())
+                pg.on("dialog", lambda d: d.accept(PROMPT[0]) if d.type == "prompt" else d.accept())
                 return pg
 
             ad = newpage()
@@ -64,20 +65,48 @@ def main():
 
             # サンプル問題（1,600問）を画面から取り込む
             ad.click(".tabs >> text=問題データ"); ad.click("#samplebtn")
-            ad.wait_for_selector("text=1600問を取り込みました", timeout=60000)
-            check(True, "管理者: サンプル1,600問を、分割して取り込める")
+            ad.wait_for_selector("text=3200問を取り込みました", timeout=90000)
+            check(True, "管理者: サンプル3,200問（1,600問×英日・日英）を、分割して取り込める")
             ad.wait_for_timeout(1500)
-            check(ad.locator(".cols div.zero").count() == 0 and "20級：40" in ad.inner_text(".cols"), "管理者: 全40級・段が各40問になっている")
+            check(ad.locator(".cols div.zero").count() == 0 and "20級：英日40／日英40" in ad.inner_text(".cols"), "管理者: 全40級・段が各40問になっている")
             ad.screenshot(path=f"{SHOTS}/cf_admin_questions.png", full_page=True)
+            # 問題の確認・修正・書き出し
+            ad.select_option("#qb_level", "k20"); ad.select_option("#qb_dir", "en2ja"); ad.click("#qb_show"); ad.wait_for_selector("#qb_table")
+            check(ad.locator("#qb_table tbody tr").count() == 40, "管理者: 問題の一覧（20級・英日）に40問が出る")
+            first = ad.locator("#qb_table tbody tr").first
+            first.locator("text=編集").click()
+            ed = ad.locator("#qb_table tbody tr").first.locator("input")
+            check(ed.count() == 4, "管理者: 編集欄（英文・和文・英単語・日本語の単語）が出る")
+            ed.nth(1).fill("これは修正した文です。"); ed.nth(3).fill("修正")
+            ad.locator("#qb_table tbody tr").first.locator("text=保存").click(); ad.wait_for_selector("text=を保存しました")
+            check("これは修正した文です。" in ad.locator("#qb_table tbody tr").first.inner_text(), "管理者: 1問を修正して保存できる")
+            ad.locator("#qb_table tbody tr").first.locator("text=編集").click()
+            ed = ad.locator("#qb_table tbody tr").first.locator("input"); ed.nth(2).fill("zzzzz")
+            ad.locator("#qb_table tbody tr").first.locator("text=保存").click(); ad.wait_for_selector(".banner.err")
+            check("見つかりません" in ad.inner_text(".banner.err"), "管理者: 文の中に無い単語は、理由つきで断られる")
+            ad.locator("#qb_table tbody tr").first.locator("text=やめる").click()
+            with ad.expect_download() as dlq:
+                ad.click("#exportq")
+            qrows = list(csv.reader(io.StringIO(open(dlq.value.path(), encoding="utf-8-sig").read())))
+            check(qrows[0][:3] == ["級・段", "方向", "番号"] and len(qrows) == 3201, f"管理者: いまの問題をCSVでダウンロードできる（{len(qrows) - 1}問）")
+            # 1問を追加する
+            ad.select_option("#qb_level", "k19"); ad.select_option("#qb_dir", "en2ja"); ad.click("#qb_show"); ad.wait_for_selector("#qb_addform")
+            check(ad.input_value("#qa_seq") == "41", "管理者: 追加欄の番号に、次の番号（41）が入っている")
+            ad.fill("#qa_en", "I have a red pen."); ad.fill("#qa_ja", "私は赤いペンを持っています。"); ad.fill("#qa_te", "blue"); ad.fill("#qa_tj", "赤い")
+            ad.click("#qa_add"); ad.wait_for_selector(".banner.err")
+            check("見つかりません" in ad.inner_text(".banner.err"), "管理者: 単語が文の中に無い追加は、理由つきで断られる")
+            ad.fill("#qa_te", "red"); ad.click("#qa_add"); ad.wait_for_selector("text=41番を追加しました")
+            check(ad.locator("#qb_table tbody tr").count() == 41 and "I have a red pen." in ad.locator("#qb_table tbody tr").last.inner_text(), "管理者: 1問を追加すると、一覧の最後に41問目が出る")
+            check(sqlite3.connect(dbf).execute("SELECT total_en2ja FROM levels WHERE code='k19'").fetchone()[0] == 41, "管理者: 追加すると、その級の件数も41になる")
             # 不備のあるCSV
             bad = os.path.join(tmp.name, "bad.csv")
-            open(bad, "w", encoding="utf-8").write("級・段,番号,英文,和文,英単語,日本語の単語\n20級,1,I have a pen.,私はペンを持っています。,cat,猫\n")
+            open(bad, "w", encoding="utf-8").write("級・段,方向,番号,英文,和文,英単語,日本語の単語\n20級,英日,1,I have a pen.,私はペンを持っています。,cat,猫\n")
             ad.set_input_files("#csvfile", bad); ad.click("button:has-text('取り込む')")
             ad.wait_for_selector("text=1問も取り込んでいません")
             check("1問も取り込んでいません" in ad.inner_text(".banner.err"), "管理者: 不備のあるCSVは取り込まれず、理由が出る")
             # ファイル内の重複（別の分割をまたぐ）
             dup = os.path.join(tmp.name, "dup.csv")
-            rows = ["級・段,番号,英文,和文,英単語,日本語の単語"] + [f"19級,{i},I have a pen.,私はペンを持っています。,pen,ペン" for i in range(1, 201)] + ["19級,1,I have a cat.,私は猫を持っています。,cat,猫"]
+            rows = ["級・段,方向,番号,英文,和文,英単語,日本語の単語"] + [f"19級,英日,{i},I have a pen.,私はペンを持っています。,pen,ペン" for i in range(1, 201)] + ["19級,英日,1,I have a cat.,私は猫を持っています。,cat,猫"]
             open(dup, "w", encoding="utf-8").write("\n".join(rows))
             ad.set_input_files("#csvfile", dup); ad.click("button:has-text('取り込む')")
             ad.wait_for_selector("text=ファイル内で重複しています")
@@ -158,6 +187,14 @@ def main():
             p3 = newpage(); p3.goto(BASE); p3.fill("#login_id", "kid02"); p3.fill("#password", creds["kid02"]); p3.click("button:has-text('ログイン')")
             p3.wait_for_selector(".banner.err")
             check(True, "管理者: 停止した生徒はログインできない")
+            # 生徒の削除（確認のID入力つき）
+            ad.click(".tabs >> text=生徒"); ad.wait_for_selector("table"); ad.fill("textarea", "kid99,削除テスト"); ad.click("button:has-text('登録する')"); ad.wait_for_selector("pre.cred")
+            ad.click(".tabs >> text=生徒"); ad.wait_for_selector("tr:has-text('kid99')")
+            PROMPT[0] = "wrong"; ad.locator("tr", has_text="kid99").locator("button:has-text('削除')").click(); ad.wait_for_timeout(700)
+            check(ad.locator("tr", has_text="kid99").count() == 1, "管理者: 確認のIDが違うと、生徒は削除されない")
+            PROMPT[0] = "kid99"; ad.locator("tr", has_text="kid99").locator("button:has-text('削除')").click()
+            ad.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.textContent.includes('kid99'))")
+            check(sqlite3.connect(dbf).execute("SELECT COUNT(*) FROM users WHERE login_id='kid99'").fetchone()[0] == 0, "管理者: IDを入力して削除すると、生徒が削除される")
             st.click("button:has-text('ログアウト')"); st.wait_for_selector("#login_id")
             check(True, "生徒: ログアウトするとログイン画面に戻る")
             check(not errs, "ブラウザのエラー（pageerror/console error）が0件" + (f"  ← {errs[:3]}" if errs else ""))

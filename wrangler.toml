@@ -9,7 +9,7 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
 
-# データベース（D1）。database_id は、作成したD1のIDに置き換える（docs/deploy.md 参照）
+# データベース（D1）。作成済みのD1（名前 english_app_child）のID
 [[d1_databases]]
 binding = "DB"
 database_name = "english_app_child"

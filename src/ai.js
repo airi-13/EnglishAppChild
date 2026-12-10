@@ -20,14 +20,47 @@ export function parseJsonText(text) {
 }
 
 export class GeminiClient {
-  constructor({ apiKey, model, baseUrl, timeoutMs = 25000, maxRetries = 2, thinkingBudget = null, logger = () => {}, fetchFn = (...a) => fetch(...a) }) {
-    Object.assign(this, { apiKey, model, timeoutMs, maxRetries, thinkingBudget, logger, fetchFn });
+  constructor({ apiKey, model, baseUrl, timeoutMs = 25000, maxRetries = 2, thinkingBudget = null, fallbackModels = null, logger = () => {}, fetchFn = (...a) => fetch(...a) }) {
+    Object.assign(this, { apiKey, model, timeoutMs, maxRetries, thinkingBudget, fallbackModels, logger, fetchFn });
     this.baseUrl = baseUrl.replace(/\/+$/, "");
+    this.lastModel = model;
   }
 
+  /** 混雑・一時的な障害のとき、同じキーで使える別のモデルを探して試す（GEMINI_FALLBACK_MODELS で固定もできる） */
   async generateJson(system, user, purpose) {
+    try {
+      return await this._generate(this.model, this.maxRetries, system, user, purpose);
+    } catch (e) {
+      if (!(e instanceof AIError) || !e.retryable || this.fallbackModels === "off") throw e;
+      let cands = Array.isArray(this.fallbackModels) ? this.fallbackModels : await this._discoverFallbacks();
+      cands = cands.filter((m) => m && m !== this.model).slice(0, 2);
+      for (const m of cands) {
+        try {
+          return await this._generate(m, 0, system, user, purpose);
+        } catch (e2) {
+          if (!(e2 instanceof AIError)) throw e2;
+        }
+      }
+      throw e;
+    }
+  }
+
+  async _discoverFallbacks() {
+    try {
+      const res = await this.fetchFn(`${this.baseUrl}/models?pageSize=1000`, { headers: { "x-goog-api-key": this.apiKey } });
+      if (!res.ok) return [];
+      const names = ((await res.json()).models || []).filter((m) => (m.supportedGenerationMethods || []).includes("generateContent")).map((m) => m.name.replace(/^models\//, ""));
+      const ok = (n) => /flash/.test(n) && !/image|tts|live|audio|embedding|thinking|preview|exp|latest/.test(n);
+      const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
+      return names.filter(ok).sort((a, b) => ver(b) - ver(a)).slice(0, 3);
+    } catch {
+      return [];
+    }
+  }
+
+  async _generate(model, maxRetries, system, user, purpose) {
     if (!this.apiKey) {
-      this.logger(purpose, this.model, false, 0, "no api key");
+      this.logger(purpose, model, false, 0, "no api key");
       throw new AIError("GEMINI_API_KEY is not set");
     }
     const genCfg = { temperature: 0.3, responseMimeType: "application/json" };
@@ -37,9 +70,9 @@ export class GeminiClient {
       contents: [{ role: "user", parts: [{ text: user }] }],
       generationConfig: genCfg,
     });
-    const url = `${this.baseUrl}/models/${this.model}:generateContent`;
+    const url = `${this.baseUrl}/models/${model}:generateContent`;
     let last = new AIError("unknown");
-    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const t0 = Date.now();
       let delay = 0;
       const ctl = new AbortController();
@@ -47,9 +80,10 @@ export class GeminiClient {
       try {
         const res = await this.fetchFn(url, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": this.apiKey }, body, signal: ctl.signal });
         if (!res.ok) {
-          this.logger(purpose, this.model, false, Date.now() - t0, `HTTP ${res.status}`);
+          this.logger(purpose, model, false, Date.now() - t0, `HTTP ${res.status}`);
           last = new AIError(`HTTP ${res.status}`);
-          if (![429, 500, 502, 503, 504].includes(res.status)) break;
+          last.retryable = [429, 500, 502, 503, 504].includes(res.status);
+          if (!last.retryable) break;
           const ra = res.headers.get("Retry-After");
           delay = ra && /^\d+(\.\d+)?$/.test(ra) ? Number(ra) * 1000 : 1500 * 2 ** attempt;
         } else {
@@ -59,27 +93,30 @@ export class GeminiClient {
           const text = (cands[0].content?.parts || []).map((p) => p.text || "").join("");
           const obj = parseJsonText(text);
           if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("not an object");
-          this.logger(purpose, this.model, true, Date.now() - t0, null);
+          this.logger(purpose, model, true, Date.now() - t0, null);
+          this.lastModel = model;
           return obj;
         }
       } catch (e) {
         if (e.name === "AbortError") {
-          this.logger(purpose, this.model, false, Date.now() - t0, "timeout");
+          this.logger(purpose, model, false, Date.now() - t0, "timeout");
           last = new AIError("timeout");
+          last.retryable = true;
           delay = 500;
         } else if (e instanceof SyntaxError || /no candidates|not an object|no json/.test(e.message)) {
-          this.logger(purpose, this.model, false, Date.now() - t0, "bad response");
+          this.logger(purpose, model, false, Date.now() - t0, "bad response");
           last = new AIError("invalid response");
           delay = 300;
         } else {
-          this.logger(purpose, this.model, false, Date.now() - t0, "network");
+          this.logger(purpose, model, false, Date.now() - t0, "network");
           last = new AIError("network error");
+          last.retryable = true;
           delay = 1000 * 2 ** attempt;
         }
       } finally {
         clearTimeout(timer);
       }
-      if (attempt < this.maxRetries) await sleep(Math.min(delay, 8000));
+      if (attempt < maxRetries) await sleep(Math.min(delay, 8000));
     }
     throw last;
   }
@@ -253,6 +290,10 @@ export function makeClient(env, logger) {
     timeoutMs: intEnv(env.AI_TIMEOUT_MS, 25000),
     maxRetries: intEnv(env.AI_MAX_RETRIES, 2),
     thinkingBudget: /^-?\d+$/.test(tb) ? Number(tb) : null,
+    fallbackModels: (() => {
+      const f = String(env.GEMINI_FALLBACK_MODELS ?? "").trim();
+      return f === "off" ? "off" : f ? f.split(",").map((x) => x.trim()).filter(Boolean) : null;
+    })(),
     logger,
   });
 }
@@ -312,8 +353,13 @@ export async function checkConnection(env) {
   const t0 = Date.now();
   const [res] = await judgeSentences(client, [{ i: 1, direction: "ja2en", question: "彼女は毎日テニスをします。", expected: "She plays tennis every day.", answer: "She play tennis every day." }]);
   const ms = Date.now() - t0;
-  if (res[0].by === "ai") step(true, `採点テスト: 判定 ${res[0].verdict}（close か wrong なら正常） / ${(ms / 1000).toFixed(1)}秒`);
-  else step(false, `採点テストに失敗しました（${logs.map((l) => l[4]).filter(Boolean).pop() || "不明"}）`);
+  const used = client.lastModel && client.lastModel !== out.model ? `（混雑のため、別のモデル ${client.lastModel} で採点しました）` : "";
+  if (res[0].by === "ai") step(true, `採点テスト: 判定 ${res[0].verdict}（close か wrong なら正常） / ${(ms / 1000).toFixed(1)}秒${used}`);
+  else {
+    const why = logs.map((l) => l[4]).filter(Boolean).pop() || "不明";
+    step(false, `採点テストに失敗しました（${why}）`);
+    if (/503|429|timeout|network/.test(why)) step(false, "Google側が混み合っている状態です（キーやモデル名の問題ではありません）。数分おいて、もう一度試してください。続く場合は、変数 GEMINI_MODEL を別のモデルに変更してください");
+  }
   out.ok = out.steps.every((s) => s.ok);
   out.latency_ms = ms;
   return out;

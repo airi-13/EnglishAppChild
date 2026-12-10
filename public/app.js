@@ -64,8 +64,10 @@ function loginScreen(notice) {
 
 /* ---------------------------------------------------------------- 生徒: ホーム */
 function beltClass(l) { if (l.kind === "dan") return "black"; const n = l.order_no; return n <= 4 ? "" : n <= 8 ? "yellow" : n <= 12 ? "orange" : n <= 16 ? "green" : "brown"; }
-function suggestSeq(l, dir) { const n = l.next[dir]; return l.max_seq && n <= l.max_seq ? n : 1; }
+function suggestSeq(l, dir) { const n = l.next[dir], mx = l.max_seq[dir]; return mx && n <= mx ? n : 1; }
 function pickLevel(code) {
+  const cur = S.levels.find((x) => x.code === code);
+  if (!cur || cur.total[S.sel.dir] === 0) { const ok = S.levels.find((x) => x.total[S.sel.dir] > 0); code = ok ? ok.code : code; } // その向きの問題が無い級なら、問題のある級へ
   S.sel.code = code;
   const l = S.levels.find((x) => x.code === code);
   S.sel.seq = l ? suggestSeq(l, S.sel.dir) : 1;
@@ -73,13 +75,13 @@ function pickLevel(code) {
 
 function homeScreen() {
   const cur = S.levels.find((l) => l.code === S.sel.code);
-  const chip = (l) => h("button", { class: `chip ${beltClass(l)} ${l.code === S.sel.code ? "sel" : ""}`, disabled: l.total === 0, "aria-pressed": l.code === S.sel.code ? "true" : "false",
+  const chip = (l) => h("button", { class: `chip ${beltClass(l)} ${l.code === S.sel.code ? "sel" : ""}`, disabled: l.total[S.sel.dir] === 0, "aria-pressed": l.code === S.sel.code ? "true" : "false",
     onclick: () => { pickLevel(l.code); homeScreen(); } }, l.name,
-    h("small", {}, l.total === 0 ? "準備中" : l.next[S.sel.dir] > 1 ? `${Math.min(l.next[S.sel.dir] - 1, l.total)}/${l.total}` : `${l.total}問`));
+    h("small", {}, l.total[S.sel.dir] === 0 ? "準備中" : l.next[S.sel.dir] > 1 ? `${Math.min(l.next[S.sel.dir] - 1, l.total[S.sel.dir])}/${l.total[S.sel.dir]}` : `${l.total[S.sel.dir]}問`));
   const seq = h("input", { type: "number", min: "1", max: "999", value: S.sel.seq, id: "seq", class: "num", inputmode: "numeric" });
   seq.addEventListener("input", () => { S.sel.seq = seq.value; });
   const err = h("div");
-  const start = h("button", { class: "btn big", disabled: !cur, onclick: async () => {
+  const start = h("button", { class: "btn big", disabled: !cur || cur.total[S.sel.dir] === 0, onclick: async () => {
     err.replaceChildren(); start.disabled = true;
     try {
       const r = await api("/api/rounds", { method: "POST", body: { level_code: S.sel.code, direction: S.sel.dir, start_seq: Number(seq.value) } });
@@ -97,7 +99,7 @@ function homeScreen() {
       h("p", { class: "muted" }, "級（20級→1級）をクリアしたら、初段・2段…と進むよ。"),
       h("div", { class: "ladder" }, S.levels.map(chip)),
       h("div", { class: "row" }, h("div", {}, h("label", {}, "向き"), seg), h("div", {}, h("label", { for: "seq" }, "問題番号"), seq),
-        h("div", {}, cur ? h("span", { class: "muted" }, `${cur.name}：全${cur.total}問`) : h("span", { class: "muted" }, "級・段を選んでね"))),
+        h("div", {}, cur ? h("span", { class: "muted" }, `${cur.name}：全${cur.total[S.sel.dir]}問`) : h("span", { class: "muted" }, "級・段を選んでね"))),
       h("p", {}, start), err)));
 }
 
@@ -266,7 +268,7 @@ async function tabStudents() {
         h("td", {}, s.rounds_n), h("td", {}, pct(s.accuracy)),
         h("td", {}, h("button", { class: "btn small ghost", onclick: () => { S.studentId = s.id; adminScreen(); } }, "くわしく"), " ",
           h("button", { class: "btn small ghost", onclick: async () => { if (!confirm(`${s.login_id} のパスワードを再発行しますか？`)) return; const r = await api(`/api/admin/users/${s.id}/reset_password`, { method: "POST", body: {} }); alert(`新しいパスワード: ${r.password}`); } }, "PW再発行"), " ",
-          h("button", { class: "btn small danger", onclick: async () => { await api(`/api/admin/users/${s.id}/active`, { method: "POST", body: { active: !s.is_active } }); adminScreen(); } }, s.is_active ? "停止" : "再開")))))),
+          h("button", { class: "btn small danger", onclick: async () => { await api(`/api/admin/users/${s.id}/active`, { method: "POST", body: { active: !s.is_active } }); adminScreen(); } }, s.is_active ? "停止" : "再開"), " ", deleteBtn(s)))))),
     d.students.length ? null : h("p", { class: "muted" }, "まだ生徒がいません。上のフォームから登録してください。"),
     h("p", {}, (() => { const b = h("button", { class: "btn small ghost", id: "exportbtn", onclick: () => exportAttempts(b) }, "回答ログをCSVでダウンロード"); return b; })())));
   return out;
@@ -346,13 +348,13 @@ async function tabQuestions() {
   const res = h("div");
   const file = h("input", { type: "file", accept: ".csv,text/csv", id: "csvfile" });
   const sample = h("button", { class: "btn small ghost", id: "samplebtn", onclick: async function () {
-    if (!confirm("練習用のサンプル問題（1,600問）を取り込みます。同じ級・番号の問題は上書きされます。よろしいですか？")) return;
+    if (!confirm("練習用のサンプル問題（1,600問×英日・日英で3,200問）を取り込みます。同じ級・方向・番号の問題は上書きされます。よろしいですか？")) return;
     this.disabled = true;
     try { const t = await (await fetch("/sample_questions.csv")).text(); if (await importCsvText(t, res)) setTimeout(adminScreen, 1200); } catch (e) { res.replaceChildren(banner("err", e.message)); }
     this.disabled = false;
   } }, "練習用のサンプル問題を取り込む");
   return [h("div", { class: "card" }, h("h3", {}, "問題をCSVで取り込む"),
-    h("p", { class: "muted" }, "1行目の見出し: 級・段,番号,英文,和文,英単語,日本語の単語,文法メモ（文法メモは空でも可）。同じ級・番号は上書きされます。1行でも不備があると、1問も取り込まれません。"),
+    h("p", { class: "muted" }, "1行目の見出し: 級・段,方向（英日 か 日英）,番号,英文,和文,英単語,日本語の単語,文法メモ（文法メモは空でも可）。同じ級・方向・番号は上書きされます。1行でも不備があると、1問も取り込まれません。"),
     h("label", { for: "csvfile" }, "CSVファイル"), file,
     h("p", {}, h("button", { class: "btn", onclick: async function () {
       if (!file.files[0]) { res.replaceChildren(banner("err", "ファイルを選んでください")); return; }
@@ -360,7 +362,98 @@ async function tabQuestions() {
       try { if (await importCsvText(await file.files[0].text(), res)) setTimeout(adminScreen, 1200); } catch (e) { res.replaceChildren(banner("err", e.message)); }
       this.disabled = false;
     } }, "取り込む"), " ", sample), res),
-    h("div", { class: "card" }, h("h3", {}, "級・段ごとの登録数（各40問が目安）"), h("div", { class: "cols" }, c.levels.map((l) => h("div", { class: l.n === 0 ? "zero" : "" }, `${l.name}：${l.n}`))))];
+    questionBrowser(c.levels),
+    h("div", { class: "card" }, h("h3", {}, "級・段ごとの登録数（英日・日英、各40問が目安）"), h("div", { class: "cols" }, c.levels.map((l) => h("div", { class: l.en2ja === 0 || l.ja2en === 0 ? "zero" : "" }, `${l.name}：英日${l.en2ja}／日英${l.ja2en}`))))];
+}
+
+
+/* ---------------------------------------------------------------- 問題の確認・修正 */
+/** 生徒アカウントの削除（確認のため、IDの入力が必要。回答の記録もすべて消える） */
+function deleteBtn(s) {
+  return h("button", { class: "btn small ghost", "aria-label": `${s.login_id} を削除`, onclick: async () => {
+    const typed = prompt(`生徒「${s.login_id}」を削除します。\n回答の記録もすべて消え、元に戻せません。\n（一時的に使えなくするだけなら、「停止」を使ってください）\n\n削除する場合は、確認のため、IDをそのまま入力してください:`);
+    if (typed === null) return;
+    try { await api(`/api/admin/users/${s.id}/delete`, { method: "POST", body: { confirm: typed } }); adminScreen(); }
+    catch (e) { alert(e.message); }
+  } }, "削除");
+}
+
+function questionBrowser(levels) {
+  const lvSel = h("select", { "aria-label": "級・段", id: "qb_level" }, levels.map((l) => h("option", { value: l.code }, `${l.name}（英日${l.en2ja}／日英${l.ja2en}）`)));
+  const dirSel = h("select", { "aria-label": "方向", id: "qb_dir" }, [["en2ja", "英日"], ["ja2en", "日英"]].map(([v, t]) => h("option", { value: v }, t)));
+  const msg = h("div"), out = h("div");
+  const say = (kind, t) => msg.replaceChildren(t ? banner(kind, t) : "");
+  async function load() {
+    say(); out.replaceChildren(h("p", { class: "muted" }, "読み込み中…"));
+    try {
+      const d = await api(`/api/admin/questions?level=${encodeURIComponent(lvSel.value)}&direction=${dirSel.value}`);
+      out.replaceChildren(d.questions.length
+        ? h("div", { class: "scroll" }, h("table", { id: "qb_table" }, h("thead", {}, h("tr", {}, ["No.", "英文", "和文", "英単語", "日本語の単語", ""].map((x) => h("th", {}, x)))), h("tbody", {}, d.questions.map(show))))
+        : h("p", { class: "muted" }, "この級・段と方向には、問題がありません"), addForm(d));
+    } catch (e) { out.replaceChildren(banner("err", e.message)); }
+  }
+  /** 選んでいる級・方向に、1問追加する */
+  function addForm(d) {
+    const num = h("input", { type: "number", min: "1", max: "999", value: String(d.next_seq), style: "width:5rem", "aria-label": "番号", id: "qa_seq" });
+    const inp = (ph, w, label, id) => h("input", { type: "text", placeholder: ph, style: `width:${w}`, "aria-label": label, id });
+    const en = inp("英文（例: I have a pen.）", "16rem", "英文", "qa_en"), ja = inp("和文（例: 私はペンを持っています。）", "16rem", "和文", "qa_ja");
+    const te = inp("英単語（例: pen）", "9rem", "英単語", "qa_te"), tj = inp("日本語の単語（例: ペン）", "9rem", "日本語の単語", "qa_tj");
+    const add = h("button", { class: "btn small", id: "qa_add", onclick: async () => {
+      add.disabled = true; say();
+      try {
+        const r = await api("/api/admin/questions/create", { method: "POST", body: { level: d.level.code, direction: d.direction, seq: Number(num.value), en_text: en.value, ja_text: ja.value, target_en: te.value, target_ja: tj.value } });
+        await load(); say("ok", `${r.level}の${d.direction === "en2ja" ? "英日" : "日英"}の${r.seq}番を追加しました`);
+      } catch (e) { say("err", e.message); add.disabled = false; }
+    } }, "追加");
+    return h("div", { class: "card", id: "qb_addform" }, h("h3", {}, "この級・方向に、1問追加する"),
+      h("p", { class: "muted" }, "英単語・日本語の単語は、文の中にあるとおりに書きます（空欄にする部分です）。番号には、次の番号が入っています。"),
+      h("div", { class: "row" }, num, en, ja, te, tj, add));
+  }
+  function show(q) {
+    const tr = h("tr", {}, h("td", {}, q.seq), h("td", {}, q.en_text), h("td", {}, q.ja_text), h("td", {}, q.target_en), h("td", {}, q.target_ja),
+      h("td", {}, h("button", { class: "btn small ghost", onclick: () => tr.replaceWith(editRow(q, tr)) }, "編集")));
+    return tr;
+  }
+  function editRow(q, old) {
+    const inp = (v, w, label) => h("input", { type: "text", value: v, style: `width:${w}`, "aria-label": label });
+    const en = inp(q.en_text, "15rem", "英文"), ja = inp(q.ja_text, "15rem", "和文"), te = inp(q.target_en, "7rem", "英単語"), tj = inp(q.target_ja, "7rem", "日本語の単語");
+    const save = h("button", { class: "btn small", onclick: async () => {
+      save.disabled = true; say();
+      try {
+        const r = await api("/api/admin/questions/update", { method: "POST", body: { id: q.id, en_text: en.value, ja_text: ja.value, target_en: te.value, target_ja: tj.value, grammar_note: q.grammar_note } });
+        row.replaceWith(show({ ...q, ...r })); say("ok", `No.${q.seq} を保存しました`);
+      } catch (e) { say("err", e.message); save.disabled = false; }
+    } }, "保存");
+    const cancel = h("button", { class: "btn small ghost", onclick: () => { row.replaceWith(old); say(); } }, "やめる");
+    const del = h("button", { class: "btn small danger", onclick: async () => {
+      if (!confirm(`No.${q.seq} を削除します。よろしいですか？`)) return;
+      try { await api("/api/admin/questions/delete", { method: "POST", body: { id: q.id } }); say("ok", `No.${q.seq} を削除しました`); row.remove(); }
+      catch (e) { say("err", e.message); }
+    } }, "削除");
+    const row = h("tr", {}, h("td", {}, q.seq), h("td", {}, en), h("td", {}, ja), h("td", {}, te), h("td", {}, tj), h("td", {}, save, " ", cancel, " ", del));
+    return row;
+  }
+  const exp = h("button", { class: "btn small ghost", id: "exportq", onclick: () => exportQuestions(exp) }, "いまの問題をCSVでダウンロード");
+  return h("div", { class: "card" }, h("h3", {}, "問題を確認・修正する"),
+    h("p", { class: "muted" }, "級・段と方向を選んで「表示」を押すと、問題の一覧が出ます。「編集」で、1問ずつ直せます。英単語・日本語の単語は、文の中にあるとおりに書いてください（空欄にする部分です）。まとめて直したいときは、CSVでダウンロードして、直してから、上の「取り込む」で取り込み直せます。"),
+    h("div", { class: "row" }, lvSel, dirSel, h("button", { class: "btn", id: "qb_show", onclick: load }, "表示")), msg, out, h("p", {}, exp));
+}
+async function exportQuestions(btn) {
+  btn.disabled = true;
+  try {
+    let after = 0, header = null; const parts = [];
+    for (;;) {
+      btn.textContent = `書き出し中…（${parts.length}ページ）`;
+      const r = await api(`/api/admin/export/questions?after_id=${after}&limit=500`);
+      header = r.header; if (!r.count) break;
+      parts.push(r.rows); after = r.last_id;
+    }
+    const q = (x) => { x = String(x); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+    const lines = [header.map(q).join(","), ...parts.flat().map((r) => r.map(q).join(","))];
+    const blob = new Blob(["\ufeff" + lines.join("\n") + "\n"], { type: "text/csv;charset=utf-8" });
+    const a = h("a", { href: URL.createObjectURL(blob), download: "questions.csv" }); document.body.append(a); a.click(); a.remove();
+  } catch (e) { alert(e.message); }
+  btn.textContent = "いまの問題をCSVでダウンロード"; btn.disabled = false;
 }
 
 /* ---------------------------------------------------------------- 初期設定（最初の1回だけ） */
@@ -397,7 +490,7 @@ async function boot(keepSel) {
     S.levels = l.levels; S.dirs = l.directions;
     const a = await api("/api/rounds/active");
     S.active = a.round_id;
-    if (!keepSel || !S.sel.code) { const first = S.levels.find((x) => x.total > 0); pickLevel(first ? first.code : null); }
+    if (!keepSel || !S.sel.code) { const first = S.levels.find((x) => x.total.en2ja + x.total.ja2en > 0); pickLevel(first ? first.code : null); }
     else pickLevel(S.sel.code);
     homeScreen();
   } catch (e) { mount(topbar(), h("div", { class: "wrap" }, banner("err", e.message))); }

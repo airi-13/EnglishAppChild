@@ -5,7 +5,8 @@ export const normJa = (s) => String(s ?? "").normalize("NFKC").replace(JA_DROP, 
 
 export function normEn(s) {
   let t = String(s ?? "").normalize("NFKC").replace(/[’‘]/g, "'").replace(/[“”]/g, '"').toLowerCase();
-  t = t.replace(/\s+/g, " ").trim().replace(/\s+([.,!?;:])/g, "$1");
+  t = t.replace(/[,;:()/\\\-–—]+/g, " "); // 区切りの記号（, ; : ( ) / -）は、空白と同じ扱い（例: 「sell - sold - sold」と「sell, sold, sold」を同じとみなす）
+  t = t.replace(/\s+/g, " ").trim().replace(/\s+([.!?])/g, "$1");
   return t.replace(/[.!? ]+$/, "");
 }
 

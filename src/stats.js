@@ -23,7 +23,7 @@ export async function overview(db, env, days) {
     db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(is_correct),0) AS ok FROM attempts WHERE created_at>=datetime('now',?) AND stage=1").bind(w).first(),
     db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(ok),0) AS ok FROM ai_logs WHERE created_at>=datetime('now',?)").bind(w).first(),
     db.prepare("SELECT COUNT(*) AS n FROM attempts WHERE created_at>=datetime('now',?) AND judged_by='fallback'").bind(w).first(),
-    db.prepare("SELECT COALESCE(SUM(total),0) AS n FROM levels").first(),
+    db.prepare("SELECT COALESCE(SUM(total_en2ja+total_ja2en),0) AS n FROM levels").first(),
   ]);
   return {
     window_days: days,
@@ -84,7 +84,7 @@ export async function usage(db, env, days) {
      FROM attempts WHERE created_at>=datetime('now',?) GROUP BY day ORDER BY day`).bind(off(env), since(days)));
 }
 
-export const questionCounts = (db) => all(db.prepare("SELECT code, name, order_no, total AS n FROM levels ORDER BY order_no"));
+export const questionCounts = (db) => all(db.prepare("SELECT code, name, order_no, total_en2ja AS en2ja, total_ja2en AS ja2en FROM levels ORDER BY order_no"));
 
 const csvCell = (v) => {
   let s = v === null || v === undefined ? "" : String(v);

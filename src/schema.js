@@ -12,12 +12,14 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS levels(
     id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL CHECK(kind IN ('kyu','dan')), order_no INTEGER NOT NULL UNIQUE,
-    total INTEGER NOT NULL DEFAULT 0, max_seq INTEGER NOT NULL DEFAULT 0)`,
+    total_en2ja INTEGER NOT NULL DEFAULT 0, max_en2ja INTEGER NOT NULL DEFAULT 0,
+    total_ja2en INTEGER NOT NULL DEFAULT 0, max_ja2en INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS questions(
     id INTEGER PRIMARY KEY, level_id INTEGER NOT NULL REFERENCES levels(id),
+    direction TEXT NOT NULL CHECK(direction IN ('en2ja','ja2en')),
     seq INTEGER NOT NULL CHECK(seq BETWEEN 1 AND 999), en_text TEXT NOT NULL, ja_text TEXT NOT NULL,
     target_en TEXT NOT NULL, target_ja TEXT NOT NULL, grammar_note TEXT NOT NULL DEFAULT '',
-    UNIQUE(level_id, seq))`,
+    UNIQUE(level_id, direction, seq))`,
   `CREATE TABLE IF NOT EXISTS progress(
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, level_id INTEGER NOT NULL REFERENCES levels(id),
     direction TEXT NOT NULL CHECK(direction IN ('en2ja','ja2en')), next_seq INTEGER NOT NULL,
@@ -57,12 +59,28 @@ export function levelDefs() {
   return out;
 }
 
+/** 旧い形式（問題が英日・日英で共通）のデータベースを、新しい形式（向きごとに別の問題）へ変える。問題が1件も無いときだけ行う。 */
+async function migrate(db) {
+  const cols = async (t) => (await db.prepare(`SELECT name FROM pragma_table_info('${t}')`).all()).results.map((r) => r.name);
+  const qc = await cols("questions");
+  if (qc.length && !qc.includes("direction")) {
+    const n = await db.prepare("SELECT COUNT(*) AS n FROM questions").first();
+    if (n.n > 0) throw new Error("旧い形式の問題データが残っています。管理者に連絡してください");
+    const create = SCHEMA.find((x) => x.includes("CREATE TABLE IF NOT EXISTS questions("));
+    await db.batch([db.prepare("DROP TABLE questions"), db.prepare(create)]);
+  }
+  const lc = await cols("levels");
+  const add = ["total_en2ja", "max_en2ja", "total_ja2en", "max_ja2en"].filter((c) => !lc.includes(c));
+  if (add.length) await db.batch(add.map((c) => db.prepare(`ALTER TABLE levels ADD COLUMN ${c} INTEGER NOT NULL DEFAULT 0`)));
+}
+
 let ready = null; // 起動ごとに1回だけ確認する
 export function ensureSchema(db) {
   if (!ready) {
     ready = (async () => {
       const t = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ai_logs'").first();
       if (!t) await db.batch(SCHEMA.map((s) => db.prepare(s)));
+      await migrate(db);
       const n = await db.prepare("SELECT COUNT(*) AS n FROM levels").first();
       if (!n || n.n === 0) {
         await db.batch(levelDefs().map((l) => db.prepare("INSERT OR IGNORE INTO levels(code,name,kind,order_no) VALUES (?,?,?,?)").bind(...l)));

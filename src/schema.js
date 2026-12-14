@@ -59,19 +59,38 @@ export function levelDefs() {
   return out;
 }
 
-/** 旧い形式（問題が英日・日英で共通）のデータベースを、新しい形式（向きごとに別の問題）へ変える。問題が1件も無いときだけ行う。 */
+/** 列があるかを、ふつうのSELECTで確かめる（D1で使える、確実な方法。PRAGMAの特殊な書き方は使わない） */
+async function hasColumn(db, table, col) {
+  try {
+    await db.prepare(`SELECT ${col} FROM ${table} LIMIT 1`).first();
+    return true;
+  } catch (e) {
+    if (/no such column/i.test(String(e && e.message))) return false;
+    throw e;
+  }
+}
+
+/** 旧い形式（問題が英日・日英で共通）のデータベースを、新しい形式（向きごとに別の問題）へ変える。問題が1件も無いときだけ行う。
+ *  同時に別のアクセスが同じ変換をしても、失敗にならないように、変換のあとで、もう一度確かめる。 */
 async function migrate(db) {
-  const cols = async (t) => (await db.prepare(`SELECT name FROM pragma_table_info('${t}')`).all()).results.map((r) => r.name);
-  const qc = await cols("questions");
-  if (qc.length && !qc.includes("direction")) {
+  if (!(await hasColumn(db, "questions", "direction"))) {
     const n = await db.prepare("SELECT COUNT(*) AS n FROM questions").first();
     if (n.n > 0) throw new Error("旧い形式の問題データが残っています。管理者に連絡してください");
     const create = SCHEMA.find((x) => x.includes("CREATE TABLE IF NOT EXISTS questions("));
-    await db.batch([db.prepare("DROP TABLE questions"), db.prepare(create)]);
+    try {
+      await db.batch([db.prepare("DROP TABLE questions"), db.prepare(create)]);
+    } catch (e) {
+      if (!(await hasColumn(db, "questions", "direction"))) throw e;
+    }
   }
-  const lc = await cols("levels");
-  const add = ["total_en2ja", "max_en2ja", "total_ja2en", "max_ja2en"].filter((c) => !lc.includes(c));
-  if (add.length) await db.batch(add.map((c) => db.prepare(`ALTER TABLE levels ADD COLUMN ${c} INTEGER NOT NULL DEFAULT 0`)));
+  for (const c of ["total_en2ja", "max_en2ja", "total_ja2en", "max_ja2en"]) {
+    if (await hasColumn(db, "levels", c)) continue;
+    try {
+      await db.prepare(`ALTER TABLE levels ADD COLUMN ${c} INTEGER NOT NULL DEFAULT 0`).run();
+    } catch (e) {
+      if (!/duplicate column/i.test(String(e && e.message)) && !(await hasColumn(db, "levels", c))) throw e;
+    }
+  }
 }
 
 let ready = null; // 起動ごとに1回だけ確認する

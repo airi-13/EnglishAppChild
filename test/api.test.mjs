@@ -663,3 +663,29 @@ describe("管理者のパスワード: 再設定（忘れたとき）と変更",
     assert.equal((await s1.post("/api/admin/change_password", { current_password: "pass1234", new_password: "changed123" })).status, 403);
   });
 });
+
+
+describe("公開後の最初のアクセスでの、データベースの自動変換", () => {
+  const OLD = `CREATE TABLE levels(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, order_no INTEGER NOT NULL UNIQUE, total INTEGER NOT NULL DEFAULT 0, max_seq INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE questions(id INTEGER PRIMARY KEY, level_id INTEGER NOT NULL REFERENCES levels(id), seq INTEGER NOT NULL, en_text TEXT NOT NULL, ja_text TEXT NOT NULL, target_en TEXT NOT NULL, target_ja TEXT NOT NULL, grammar_note TEXT NOT NULL DEFAULT '', UNIQUE(level_id, seq));
+    CREATE TABLE ai_logs(id INTEGER PRIMARY KEY, purpose TEXT, model TEXT, ok INTEGER, latency_ms INTEGER, error TEXT, created_at TEXT);`;
+  test("本番と同じ旧形式（管理者あり・問題0件）から、アプリを通して、新形式になる。同時の最初のアクセスが重なっても、失敗しない", async () => {
+    const { D1Shim } = await import("./d1shim.mjs");
+    const { ensureSchema, resetSchemaCache } = await import("../src/schema.js");
+    const db = new D1Shim();
+    await db.exec(OLD);
+    resetSchemaCache();
+    // 同時に、複数のアクセスが、変換を始める場合（別々のWorkerが、同時に起動した状態）
+    const results = await Promise.allSettled([1, 2, 3, 4].map(async () => { resetSchemaCache(); return ensureSchema(db); }));
+    assert.deepEqual(results.map((r) => r.status), ["fulfilled", "fulfilled", "fulfilled", "fulfilled"], JSON.stringify(results.map((r) => r.reason && r.reason.message)));
+    for (const [t, c] of [["questions", "direction"], ["levels", "total_en2ja"], ["levels", "max_en2ja"], ["levels", "total_ja2en"], ["levels", "max_ja2en"]])
+      await db.prepare(`SELECT ${c} FROM ${t} LIMIT 1`).first();
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM levels").first()).n, 40);
+    // 変換後の問題の取り込みが、できる
+    const { importCsv } = await import("../src/importer.js");
+    const r = await importCsv(db, "級・段,方向,番号,英文,和文,英単語,日本語の単語\n20級,英日,1,I have a pen.,私はペンを持っています。,pen,ペン\n20級,日英,1,I have a cat.,私はネコを飼っています。,cat,ネコ");
+    assert.equal(r.ok, true, JSON.stringify(r.errors));
+    assert.equal((await db.prepare("SELECT total_en2ja a, total_ja2en b FROM levels WHERE code='k20'").first()).a, 1);
+    resetSchemaCache();
+  });
+});

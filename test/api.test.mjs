@@ -613,3 +613,53 @@ describe("管理者: 生徒アカウントの削除", () => {
     assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE role='admin'").first()).n, 1);
   });
 });
+
+describe("管理者のパスワード: 再設定（忘れたとき）と変更", () => {
+  const TOKEN = "setup-token-for-tests";
+  const fresh = async () => {
+    const env = makeEnv();
+    await new Client(env).post("/api/setup", { setup_token: TOKEN, password: "adminpass1" });
+    const admin = new Client(env); await admin.login("admin", "adminpass1");
+    return { env, admin };
+  };
+  test("忘れたとき: セットアップ用トークンで、新しいパスワードを決められる。古いパスワードと、ログイン中の画面は無効になる", async () => {
+    const { env, admin } = await fresh();
+    await admin.post("/api/admin/users", { users: [{ login_id: "kid", password: "pass1234" }] });
+    const r = await new Client(env).post("/api/reset_admin", { setup_token: TOKEN, password: "brandnew99" });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await new Client(env).login("admin", "adminpass1")).status, 401);
+    assert.equal((await new Client(env).login("admin", "brandnew99")).status, 200);
+    assert.equal((await admin.get("/api/admin/overview")).status, 401); // 古い画面（盗まれていた場合も）は、使えなくなる
+    assert.equal((await new Client(env).login("kid", "pass1234")).status, 200); // 生徒は、そのまま
+  });
+  test("違うトークン・短いパスワード・管理者がまだ無い・トークン未設定は、断る。間違いが続くとロック", async () => {
+    const { env } = await fresh();
+    const c = new Client(env);
+    assert.equal((await c.post("/api/reset_admin", { setup_token: "wrong", password: "brandnew99" })).status, 403);
+    assert.equal((await c.post("/api/reset_admin", { setup_token: TOKEN, password: "short" })).status, 400);
+    assert.equal((await new Client(env).login("admin", "adminpass1")).status, 200); // 断ったあとも、もとのパスワードのまま
+    for (let i = 0; i < 4; i++) await c.post("/api/reset_admin", { setup_token: "wrong", password: "brandnew99" });
+    const locked = await c.post("/api/reset_admin", { setup_token: TOKEN, password: "brandnew99" });
+    assert.equal(locked.status, 429); // 正しいトークンでも、ロック中は通らない
+    const empty = makeEnv();
+    assert.equal((await new Client(empty).post("/api/reset_admin", { setup_token: TOKEN, password: "brandnew99" })).status, 409);
+    const noTok = makeEnv({ SETUP_TOKEN: "" });
+    assert.equal((await new Client(noTok).post("/api/reset_admin", { setup_token: "", password: "brandnew99" })).status, 403);
+  });
+  test("ログイン中の管理者が、自分のパスワードを変える（いまのパスワードの確認つき）", async () => {
+    const { env, admin } = await fresh();
+    assert.equal((await admin.post("/api/admin/change_password", { current_password: "wrongwrong", new_password: "changed123" })).status, 400);
+    assert.equal((await admin.post("/api/admin/change_password", { current_password: "adminpass1", new_password: "short" })).status, 400);
+    assert.equal((await admin.post("/api/admin/change_password", { current_password: "adminpass1", new_password: "adminpass1" })).status, 400);
+    assert.equal((await admin.post("/api/admin/change_password", { current_password: "adminpass1", new_password: "changed123" })).status, 200);
+    assert.equal((await new Client(env).login("admin", "adminpass1")).status, 401);
+    assert.equal((await new Client(env).login("admin", "changed123")).status, 200);
+    assert.equal((await admin.get("/api/admin/overview")).status, 200); // いまの画面は、そのまま使える
+    for (let i = 0; i < 5; i++) await admin.post("/api/admin/change_password", { current_password: "nope", new_password: "whatever123" });
+    assert.equal((await admin.post("/api/admin/change_password", { current_password: "changed123", new_password: "another123" })).status, 429); // 間違いが続くと、ロック
+  });
+  test("生徒は、パスワードの変更ができない", async () => {
+    const { s1 } = await seeded();
+    assert.equal((await s1.post("/api/admin/change_password", { current_password: "pass1234", new_password: "changed123" })).status, 403);
+  });
+});

@@ -34,7 +34,7 @@
 
 ## 手元での確認（Node 22 以上）
 ```bash
-npm test                 # 自動テスト（59件）
+npm test                 # 自動テスト（63件）
 npm run dev              # http://127.0.0.1:5050 で、簡易モード(AIなし)で動かす（データはメモリ上。終了で消える）
 node scripts/measure-cpu.mjs   # 主な処理のCPU時間の目安
 ```

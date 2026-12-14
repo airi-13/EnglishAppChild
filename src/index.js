@@ -77,6 +77,7 @@ async function route(request, env, url, aiLogs) {
     return ok({ needs_setup: !a });
   }
   if (path === "/api/setup" && method === "POST") return setup(db, env, request, body, ok);
+  if (path === "/api/reset_admin" && method === "POST") return resetAdmin(db, env, request, body, ok);
   if (path === "/api/login" && method === "POST") {
     const { user, cookie } = await auth.login(db, env, request, body.login_id, body.password);
     return ok(user, { "Set-Cookie": cookie });
@@ -120,6 +121,7 @@ async function route(request, env, url, aiLogs) {
   }
 
   // ------------------------------------------------------------ 管理者
+  if (path === "/api/admin/change_password" && method === "POST") { needAdmin(); return ok(await changeOwnPassword(db, env, request, user, body)); }
   if (path === "/api/admin/overview" && method === "GET") { needAdmin(); return ok(await stats.overview(db, env, days)); }
   if (path === "/api/admin/students" && method === "GET") { needAdmin(); return ok({ window_days: days, students: await stats.students(db, env, days) }); }
   if ((m = path.match(/^\/api\/admin\/students\/(\d+)$/)) && method === "GET") {
@@ -201,7 +203,8 @@ async function studentOr404(db, id) {
   return row;
 }
 
-async function setup(db, env, request, body, ok) {
+/** セットアップ用トークンを確認する（間違いが5回続くと、10分ロック）。初期設定と、管理者パスワードの再設定で共通 */
+async function checkSetupToken(db, env, request, body) {
   const token = String(env.SETUP_TOKEN || "");
   if (!token) throw new ApiError(403, "SETUP_TOKEN が設定されていません。Cloudflareの「変数とシークレット」に、シークレットとして登録してください");
   const ip = request.headers.get("CF-Connecting-IP") || "local";
@@ -212,12 +215,50 @@ async function setup(db, env, request, body, ok) {
     await db.prepare("INSERT INTO login_attempts(login_id,ip,ts,ok) VALUES ('__setup__',?,?,0)").bind(ip, now).run();
     throw new ApiError(403, "セットアップ用のトークンが違います");
   }
+}
+
+async function setup(db, env, request, body, ok) {
+  await checkSetupToken(db, env, request, body);
   const pw = String(body.password ?? "");
   if ([...pw].length < 8) throw new ApiError(400, "管理者のパスワードは8文字以上にしてください");
   const res = await db.prepare("INSERT INTO users(login_id,password_hash,role,label) SELECT 'admin',?, 'admin','管理者' WHERE NOT EXISTS (SELECT 1 FROM users WHERE role='admin')")
     .bind(await auth.hashPassword(pw, auth.iterCount(env))).run();
   if (res.meta.changes === 0) throw new ApiError(409, "管理者はすでに作成されています");
   return ok({ ok: true });
+}
+
+/** 管理者のパスワードを忘れたとき: セットアップ用トークンを知っている人が、新しいパスワードを決められる */
+async function resetAdmin(db, env, request, body, ok) {
+  await checkSetupToken(db, env, request, body);
+  const pw = String(body.password ?? "");
+  if ([...pw].length < 8) throw new ApiError(400, "管理者のパスワードは8文字以上にしてください");
+  const res = await db.prepare("UPDATE users SET password_hash=?, is_active=1 WHERE role='admin'").bind(await auth.hashPassword(pw, auth.iterCount(env))).run();
+  if (res.meta.changes === 0) throw new ApiError(409, "管理者がまだ作られていません。「はじめての設定」から作ってください");
+  await db.batch([
+    db.prepare("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role='admin')"),
+    db.prepare("DELETE FROM login_attempts WHERE login_id IN ('admin','__setup__')"),
+  ]);
+  return ok({ ok: true });
+}
+
+/** ログイン中の管理者が、自分のパスワードを変える（いまのパスワードの確認つき。間違いが続くとロック） */
+async function changeOwnPassword(db, env, request, user, body) {
+  const key = `__chpw${user.id}__`, now = Math.floor(Date.now() / 1000);
+  const f = await db.prepare("SELECT COUNT(*) AS n FROM login_attempts WHERE login_id=? AND ts>?").bind(key, now - 600).first();
+  if (f.n >= 5) throw new ApiError(429, "間違いが続いたため、10分ほど待ってからもう一度ためしてください");
+  const row = await db.prepare("SELECT password_hash FROM users WHERE id=?").bind(user.id).first();
+  if (!(await auth.verifyPassword(String(body.current_password ?? ""), row.password_hash))) {
+    await db.prepare("INSERT INTO login_attempts(login_id,ip,ts,ok) VALUES (?,?,?,0)").bind(key, request.headers.get("CF-Connecting-IP") || "local", now).run();
+    throw new ApiError(400, "いまのパスワードが違います");
+  }
+  const np = String(body.new_password ?? "");
+  if ([...np].length < 8) throw new ApiError(400, "新しいパスワードは8文字以上にしてください");
+  if (np === String(body.current_password)) throw new ApiError(400, "新しいパスワードが、いまのパスワードと同じです");
+  await db.batch([
+    db.prepare("UPDATE users SET password_hash=? WHERE id=?").bind(await auth.hashPassword(np, auth.iterCount(env)), user.id),
+    db.prepare("DELETE FROM login_attempts WHERE login_id=?").bind(key),
+  ]);
+  return { ok: true };
 }
 
 async function createUsers(db, env, list) {

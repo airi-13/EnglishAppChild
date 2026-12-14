@@ -59,7 +59,28 @@ function loginScreen(notice) {
   btn.addEventListener("click", go);
   pw.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) go(); });
   mount(h("div", { class: "login wrap" }, h("h1", {}, "えいご道場"), h("p", { class: "sub" }, "先生からもらったIDとパスワードを入れてね"),
-    h("div", { class: "card" }, h("label", { for: "login_id" }, "ID"), id, h("label", { for: "password" }, "パスワード"), pw, err, h("p", {}, btn))));
+    h("div", { class: "card" }, h("label", { for: "login_id" }, "ID"), id, h("label", { for: "password" }, "パスワード"), pw, err, h("p", {}, btn)),
+    h("p", { class: "muted" }, h("a", { href: "#", id: "forgot", onclick: (e) => { e.preventDefault(); resetAdminScreen(); } }, "先生（管理者）でパスワードを忘れた方"))));
+}
+
+/** 管理者のパスワードを忘れたとき（セットアップ用トークンが必要） */
+function resetAdminScreen() {
+  const tok = h("input", { type: "password", id: "reset_token", autocomplete: "off" });
+  const p1 = h("input", { type: "password", id: "reset_pw", autocomplete: "new-password" });
+  const p2 = h("input", { type: "password", id: "reset_pw2", autocomplete: "new-password" });
+  const err = h("div");
+  const btn = h("button", { class: "btn big", type: "button" }, "パスワードを再設定する");
+  btn.addEventListener("click", async () => {
+    err.replaceChildren();
+    if (p1.value !== p2.value) { err.replaceChildren(banner("err", "パスワードが一致しません")); return; }
+    btn.disabled = true;
+    try { await api("/api/reset_admin", { method: "POST", body: { setup_token: tok.value, password: p1.value } }); loginScreen("管理者のパスワードを再設定しました。ID「admin」で、新しいパスワードでログインしてください。"); }
+    catch (e) { err.replaceChildren(banner("err", e.message)); btn.disabled = false; }
+  });
+  mount(h("div", { class: "login wrap" }, h("h1", {}, "えいご道場"), h("p", { class: "sub" }, "管理者のパスワードの再設定"),
+    h("div", { class: "card" }, h("p", { class: "muted" }, "セットアップ用トークン（Cloudflareに登録した SETUP_TOKEN の値）と、新しい管理者パスワード（8文字以上）を入れてください。生徒のデータや問題は、消えません。"),
+      h("label", { for: "reset_token" }, "セットアップ用トークン"), tok, h("label", { for: "reset_pw" }, "新しい管理者パスワード"), p1, h("label", { for: "reset_pw2" }, "もう一度"), p2, err, h("p", {}, btn)),
+    h("p", { class: "muted" }, h("a", { href: "#", onclick: (e) => { e.preventDefault(); loginScreen(); } }, "← ログイン画面にもどる"))));
 }
 
 /* ---------------------------------------------------------------- 生徒: ホーム */
@@ -239,9 +260,27 @@ async function tabDash() {
       stat(pct(o.accuracy), "正答率（最初の回答）"), stat(o.answered, "期間内の回答数"), stat(o.questions_total, "登録問題数"),
       stat(o.ai_calls, "AI呼び出し"), stat(pct(o.ai_ok_rate), "AI成功率"), stat(o.fallback_judgments, "代替採点になった回数")),
     h("p", { class: "muted" }, "正答率は、各問題に最初に答えたときの正解の割合です（空欄補充や確認テストは含みません）。"),
+    changePasswordCard(),
     h("div", { class: "card" }, h("h3", {}, "AIの設定"),
       h("p", {}, `モード: ${c.mode === "mock" ? "簡易モード（AIなし）" : "Gemini"} ／ モデル: ${c.model} ／ APIキー: ${c.key_set ? "登録済み" : "未登録"}`), h("p", {}, check), out)];
 }
+/** ログイン中の管理者が、自分のパスワードを変える */
+function changePasswordCard() {
+  const cur = h("input", { type: "password", id: "cp_cur", autocomplete: "current-password" });
+  const n1 = h("input", { type: "password", id: "cp_new", autocomplete: "new-password" });
+  const n2 = h("input", { type: "password", id: "cp_new2", autocomplete: "new-password" });
+  const out = h("div");
+  const btn = h("button", { class: "btn small", id: "cp_btn", onclick: async () => {
+    out.replaceChildren();
+    if (n1.value !== n2.value) { out.replaceChildren(banner("err", "新しいパスワードが一致しません")); return; }
+    btn.disabled = true;
+    try { await api("/api/admin/change_password", { method: "POST", body: { current_password: cur.value, new_password: n1.value } }); out.replaceChildren(banner("ok", "パスワードを変えました")); cur.value = n1.value = n2.value = ""; }
+    catch (e) { out.replaceChildren(banner("err", e.message)); }
+    btn.disabled = false;
+  } }, "変える");
+  return h("div", { class: "card" }, h("h3", {}, "管理者のパスワードを変える"), h("label", { for: "cp_cur" }, "いまのパスワード"), cur, h("label", { for: "cp_new" }, "新しいパスワード（8文字以上）"), n1, h("label", { for: "cp_new2" }, "もう一度"), n2, out, h("p", {}, btn));
+}
+
 async function tabStudents() {
   if (S.studentId) return studentDetail(S.studentId);
   const d = await api(`/api/admin/students?days=${S.days}`);

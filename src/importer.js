@@ -66,7 +66,7 @@ export async function importCsv(db, text, { dryRun = false, rowOffset = 0 } = {}
     const code = levelCode(g.level);
     const dir = directionCode(g.direction);
     let err = null;
-    if (!code || !levels.has(code)) err = `級・段が読み取れません（${JSON.stringify(g.level)}）。例: 20級 / 1級 / 初段 / 20段`;
+    if (!code || !levels.has(code)) err = `級・段が読み取れません（${JSON.stringify(g.level)}）。例: 20級 / 1級 / 初段 / 15段`;
     else if (!dir) err = `方向が読み取れません（${JSON.stringify(g.direction)}）。「英日」か「日英」と書いてください`;
     else if (!/^\d+$/.test(g.seq) || +g.seq < 1 || +g.seq > 999) err = `問題番号が数字ではありません（${JSON.stringify(g.seq)}）`;
     else if (!(g.en && g.ja && g.target_en && g.target_ja)) err = "英文・和文・英単語・日本語の単語のどれかが空です";

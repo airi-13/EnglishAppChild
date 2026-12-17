@@ -55,7 +55,7 @@ export function levelDefs() {
   const out = [];
   let i = 1;
   for (let n = 20; n >= 1; n--) out.push([`k${n}`, `${n}級`, "kyu", i++]);
-  for (let n = 1; n <= 20; n++) out.push([`d${n}`, n === 1 ? "初段" : `${n}段`, "dan", 20 + n]);
+  for (let n = 1; n <= 15; n++) out.push([`d${n}`, n === 1 ? "初段" : `${n}段`, "dan", 20 + n]); // 初段〜15段（16段〜20段は、使わない）
   return out;
 }
 
@@ -82,6 +82,14 @@ async function migrate(db) {
     } catch (e) {
       if (!(await hasColumn(db, "questions", "direction"))) throw e;
     }
+  }
+  // 16段〜20段は使わなくなったので、問題も記録も無いものだけ、取り除く（あれば、そのまま残す）
+  const unused = await db.prepare("SELECT COUNT(*) AS n FROM levels WHERE code IN ('d16','d17','d18','d19','d20')").first();
+  if (unused.n > 0) {
+    await db.prepare(`DELETE FROM levels WHERE code IN ('d16','d17','d18','d19','d20')
+      AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.level_id=levels.id)
+      AND NOT EXISTS (SELECT 1 FROM rounds r WHERE r.level_id=levels.id)
+      AND NOT EXISTS (SELECT 1 FROM progress p WHERE p.level_id=levels.id)`).run();
   }
   for (const c of ["total_en2ja", "max_en2ja", "total_ja2en", "max_ja2en"]) {
     if (await hasColumn(db, "levels", c)) continue;

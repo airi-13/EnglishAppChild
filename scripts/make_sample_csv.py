@@ -1,4 +1,4 @@
-"""動作確認用のサンプル問題を作る（20級〜1級、初段〜20段 × 各40問 = 1,600問）。
+"""動作確認用のサンプル問題を作る（20級〜1級、初段〜15段 × 各40問 = 1,400問）。
 文はテンプレートから機械的に作った練習用です。本番では、自分の教材のCSVを取り込んでください。"""
 import csv
 import random
@@ -125,7 +125,7 @@ def gen_tier(tier, rnd, need):
 
 
 def level_names():
-    return [f"{n}級" for n in range(20, 0, -1)] + ["初段"] + [f"{n}段" for n in range(2, 21)]
+    return [f"{n}級" for n in range(20, 0, -1)] + ["初段"] + [f"{n}段" for n in range(2, 16)]
 
 
 def write_csv(path, seed=7):
@@ -133,7 +133,7 @@ def write_csv(path, seed=7):
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["級・段", "方向", "番号", "英文", "和文", "英単語", "日本語の単語", "文法メモ"])
-        for tier in range(8):  # 5つの級・段ごとに、同じ文型の問題を40問ずつ（英日・日英の両方に同じ内容を入れる）
+        for tier in range(7):  # 5つの級・段ごとに、同じ文型の問題を40問ずつ（英日・日英の両方に同じ内容を入れる）
             pool = gen_tier(tier, rnd, 200)
             for k in range(5):
                 name = level_names()[tier * 5 + k]

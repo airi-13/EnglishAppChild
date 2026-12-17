@@ -387,7 +387,7 @@ async function tabQuestions() {
   const res = h("div");
   const file = h("input", { type: "file", accept: ".csv,text/csv", id: "csvfile" });
   const sample = h("button", { class: "btn small ghost", id: "samplebtn", onclick: async function () {
-    if (!confirm("練習用のサンプル問題（1,600問×英日・日英で3,200問）を取り込みます。同じ級・方向・番号の問題は上書きされます。よろしいですか？")) return;
+    if (!confirm("練習用のサンプル問題（1,400問×英日・日英で2,800問）を取り込みます。同じ級・方向・番号の問題は上書きされます。よろしいですか？")) return;
     this.disabled = true;
     try { const t = await (await fetch("/sample_questions.csv")).text(); if (await importCsvText(t, res)) setTimeout(adminScreen, 1200); } catch (e) { res.replaceChildren(banner("err", e.message)); }
     this.disabled = false;

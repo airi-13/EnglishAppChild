@@ -65,10 +65,10 @@ def main():
 
             # サンプル問題（1,600問）を画面から取り込む
             ad.click(".tabs >> text=問題データ"); ad.click("#samplebtn")
-            ad.wait_for_selector("text=3200問を取り込みました", timeout=90000)
-            check(True, "管理者: サンプル3,200問（1,600問×英日・日英）を、分割して取り込める")
+            ad.wait_for_selector("text=2800問を取り込みました", timeout=90000)
+            check(True, "管理者: サンプル2,800問（1,400問×英日・日英）を、分割して取り込める")
             ad.wait_for_timeout(1500)
-            check(ad.locator(".cols div.zero").count() == 0 and "20級：英日40／日英40" in ad.inner_text(".cols"), "管理者: 全40級・段が各40問になっている")
+            check(ad.locator(".cols div.zero").count() == 0 and "20級：英日40／日英40" in ad.inner_text(".cols"), "管理者: 全35級・段が各40問になっている")
             ad.screenshot(path=f"{SHOTS}/cf_admin_questions.png", full_page=True)
             # 問題の確認・修正・書き出し
             ad.select_option("#qb_level", "k20"); ad.select_option("#qb_dir", "en2ja"); ad.click("#qb_show"); ad.wait_for_selector("#qb_table")
@@ -88,7 +88,7 @@ def main():
             with ad.expect_download() as dlq:
                 ad.click("#exportq")
             qrows = list(csv.reader(io.StringIO(open(dlq.value.path(), encoding="utf-8-sig").read())))
-            check(qrows[0][:3] == ["級・段", "方向", "番号"] and len(qrows) == 3201, f"管理者: いまの問題をCSVでダウンロードできる（{len(qrows) - 1}問）")
+            check(qrows[0][:3] == ["級・段", "方向", "番号"] and len(qrows) == 2801, f"管理者: いまの問題をCSVでダウンロードできる（{len(qrows) - 1}問）")
             # 1問を追加する
             ad.select_option("#qb_level", "k19"); ad.select_option("#qb_dir", "en2ja"); ad.click("#qb_show"); ad.wait_for_selector("#qb_addform")
             check(ad.input_value("#qa_seq") == "41", "管理者: 追加欄の番号に、次の番号（41）が入っている")
@@ -129,7 +129,7 @@ def main():
             check("違います" in st.inner_text(".banner.err"), "生徒: 間違ったパスワードでエラーが出る")
             st.fill("#password", creds["kid01"]); st.click("button:has-text('ログイン')")
             st.wait_for_selector(".ladder")
-            check(st.locator(".chip").count() == 40, "生徒: 級・段の帯が40個表示される")
+            check(st.locator(".chip").count() == 35, "生徒: 級・段の帯が35個表示される")
             st.locator(".chip", has_text=re.compile(r"^20級")).click()
             st.click("button:has-text('問題を出す')"); st.wait_for_selector(".q")
             check(st.locator(".q").count() == 5, "生徒: 5問が表示される")

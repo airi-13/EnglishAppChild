@@ -200,7 +200,7 @@ describe("出題フロー", () => {
     const v = await startRound(s1, "k20", "en2ja", 36);
     assert.deepEqual(v.items.map((i) => i.no), [36, 37, 38, 39, 40]);
     assert.deepEqual((await submit(s1, v, await exactAnswers(env, v))).data.view.next, { level_code: "k19", level_name: "19級", start_seq: 1, level_up: true });
-    const v2 = await startRound(s1, "d20", "en2ja", 36);
+    const v2 = await startRound(s1, "d15", "en2ja", 36);
     assert.equal((await submit(s1, v2, await exactAnswers(env, v2))).data.view.next, null);
     const s = new Client(env); await s.login("stu2", "pass5678");
     for (const [body, code] of [[{ level_code: "zzz", direction: "en2ja", start_seq: 1 }, 404], [{ level_code: "k20", direction: "xx", start_seq: 1 }, 400], [{ level_code: "k20", direction: "en2ja", start_seq: "abc" }, 400],
@@ -369,7 +369,7 @@ describe("管理者機能", () => {
   test("サンプル問題（1,600問）が検証を通る", async () => {
     const env = makeEnv();
     const lines = SAMPLE_CSV.split("\n").filter(Boolean);
-    assert.equal(lines.length, 3201);
+    assert.equal(lines.length, 2801);
     const { importCsv: imp } = await import("../src/importer.js");
     const { ensureSchema } = await import("../src/schema.js");
     await ensureSchema(env.DB);
@@ -516,7 +516,7 @@ describe("管理者: 問題の確認・修正・削除・書き出し", () => {
       header = r.header; if (!r.count) break;
       rows.push(...r.rows); after = r.last_id;
     }
-    assert.equal(rows.length, 3200);
+    assert.equal(rows.length, 2800);
     assert.deepEqual(header.slice(0, 3), ["級・段", "方向", "番号"]);
     assert.deepEqual(rows[0].slice(0, 3), ["20級", "英日", 1]);
     const q = (x) => { x = String(x); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
@@ -565,9 +565,9 @@ describe("管理者: 問題を1問ずつ追加する", () => {
     const env = makeEnv();
     await new Client(env).post("/api/setup", { setup_token: "setup-token-for-tests", password: "adminpass1" });
     const admin = new Client(env); await admin.login("admin", "adminpass1");
-    const r = await admin.post("/api/admin/questions/create", { level: "d16", direction: "ja2en", en_text: "He runs.", ja_text: "彼は走ります。", target_en: "runs", target_ja: "走り" });
+    const r = await admin.post("/api/admin/questions/create", { level: "d15", direction: "ja2en", en_text: "He runs.", ja_text: "彼は走ります。", target_en: "runs", target_ja: "走り" });
     assert.equal(r.status, 200); assert.equal(r.data.seq, 1);
-    const cnt = (await admin.get("/api/admin/questions/counts")).data.levels.find((l) => l.code === "d16");
+    const cnt = (await admin.get("/api/admin/questions/counts")).data.levels.find((l) => l.code === "d15");
     assert.deepEqual([cnt.en2ja, cnt.ja2en], [0, 1]);
     const { s1 } = await seeded();
     assert.equal((await s1.post("/api/admin/questions/create", P)).status, 403);
@@ -680,12 +680,45 @@ describe("公開後の最初のアクセスでの、データベースの自動�
     assert.deepEqual(results.map((r) => r.status), ["fulfilled", "fulfilled", "fulfilled", "fulfilled"], JSON.stringify(results.map((r) => r.reason && r.reason.message)));
     for (const [t, c] of [["questions", "direction"], ["levels", "total_en2ja"], ["levels", "max_en2ja"], ["levels", "total_ja2en"], ["levels", "max_ja2en"]])
       await db.prepare(`SELECT ${c} FROM ${t} LIMIT 1`).first();
-    assert.equal((await db.prepare("SELECT COUNT(*) n FROM levels").first()).n, 40);
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM levels").first()).n, 35);
     // 変換後の問題の取り込みが、できる
     const { importCsv } = await import("../src/importer.js");
     const r = await importCsv(db, "級・段,方向,番号,英文,和文,英単語,日本語の単語\n20級,英日,1,I have a pen.,私はペンを持っています。,pen,ペン\n20級,日英,1,I have a cat.,私はネコを飼っています。,cat,ネコ");
     assert.equal(r.ok, true, JSON.stringify(r.errors));
     assert.equal((await db.prepare("SELECT total_en2ja a, total_ja2en b FROM levels WHERE code='k20'").first()).a, 1);
+    resetSchemaCache();
+  });
+});
+
+
+describe("16段〜20段の取り除き", () => {
+  test("新しいデータベースの級・段は、20級〜1級と初段〜15段の35個だけ", async () => {
+    const env = makeEnv();
+    const anon = new Client(env);
+    await anon.post("/api/setup", { setup_token: "setup-token-for-tests", password: "adminpass1" });
+    const admin = new Client(env); await admin.login("admin", "adminpass1");
+    const names = (await admin.get("/api/admin/questions/counts")).data.levels.map((l) => l.name);
+    assert.equal(names.length, 35);
+    assert.deepEqual([names[0], names[19], names[20], names[21], names[34]], ["20級", "1級", "初段", "2段", "15段"]);
+    const r = await admin.post("/api/admin/questions/import", { csv: "級・段,方向,番号,英文,和文,英単語,日本語の単語\n16段,英日,1,I run.,私は走ります。,run,走り" });
+    assert.equal(r.status, 400);
+    assert.match(r.data.errors[0].message, /級・段が読み取れません.*15段/);
+  });
+  test("すでに作られている16段〜20段は、使われていなければ消え、問題や記録があるものは、残る", async () => {
+    const { D1Shim } = await import("./d1shim.mjs");
+    const { ensureSchema, resetSchemaCache, levelDefs } = await import("../src/schema.js");
+    const db = new D1Shim();
+    resetSchemaCache(); await ensureSchema(db);
+    // 以前の版と同じ、40個の級・段にする
+    for (let n = 16; n <= 20; n++) await db.prepare("INSERT INTO levels(code,name,kind,order_no) VALUES (?,?,?,?)").bind(`d${n}`, `${n}段`, "dan", 20 + n).run();
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM levels").first()).n, 40);
+    // 17段だけ、問題が入っている
+    const id17 = (await db.prepare("SELECT id FROM levels WHERE code='d17'").first()).id;
+    await db.prepare("INSERT INTO questions(level_id,direction,seq,en_text,ja_text,target_en,target_ja) VALUES (?,?,?,?,?,?,?)").bind(id17, "en2ja", 1, "I run.", "私は走ります。", "run", "走り").run();
+    resetSchemaCache(); await ensureSchema(db);
+    const codes = (await db.prepare("SELECT code FROM levels WHERE code IN ('d16','d17','d18','d19','d20') ORDER BY code").all()).results.map((r) => r.code);
+    assert.deepEqual(codes, ["d17"]); // 使われていない4つは消え、問題のある17段は、残る
+    assert.equal(levelDefs().length, 35);
     resetSchemaCache();
   });
 });

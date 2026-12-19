@@ -4,7 +4,7 @@
 
 **GitHubにpushするだけで、Cloudflare（無料プランで開始可能）に自動で公開される構成**です。サーバーの管理は不要です。
 
-- 公開の手順: **`docs/deploy.md`**（最初に読む）　／　先生用の使い方: **`docs/manual.md`**
+- 公開の手順: **`docs/deploy.md`**（最初に読む）　／　先生用の使い方: **`docs/manual.md`**　／　引き継ぎ書（現状・未了の作業・手順）: **`docs/HANDOVER.md`**
 - 設計: `docs/design.md`　／　ER図: `docs/er_diagram.mermaid`　／　テスト結果: `docs/test_report.md`
 - `python-version/`: 手元のパソコンで動かす、Python版（Cloudflareを使わない場合・予備）
 
